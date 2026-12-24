@@ -1,0 +1,17 @@
+schema_version = "1.0.0"
+
+id = "card2strand"
+version = "1.0.0"
+name = "Card2Strand Hair Generator"
+tagline = "Convert hair-card meshes into volumetric 3D hair curves"
+maintainer = "prsk"
+type = "add-on"
+
+website = "https://github.com/springfieldpsk/card2strand-blender"
+tags = ["Modeling", "Mesh", "Object"]
+
+blender_version_min = "4.2.0"
+
+license = [
+  "SPDX:MIT",
+]
