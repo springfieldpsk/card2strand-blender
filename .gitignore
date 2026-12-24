@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+dist/
+build/
+*.zip
+*.blend1
+*.abc
+*.npz
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
