@@ -1,4 +1,6 @@
 """Core pure-NumPy Card-to-Strand algorithms (zero third-party dependencies)."""
+from .fringe_layers import FringeLayers, layer_fringe
+from .strand_volume import StrandVolume, project_volume, volume_offsets
 from .color_sampling import (
     bilinear_sample_image,
     extract_blender_image_linear_rgb,
@@ -23,6 +25,8 @@ from .geometry import (
 
 __all__ = [
     "CardMesh",
+    "FringeLayers",
+    "StrandVolume",
     "GenerationConfig",
     "PointCloudIndex",
     "TriangleMeshQuery",
@@ -35,6 +39,9 @@ __all__ = [
     "extract_card_guide",
     "find_material_diffuse_image",
     "generate_strands_from_card_meshes",
+    "layer_fringe",
+    "project_volume",
     "sample_halton_disk",
     "srgb_to_linear",
+    "volume_offsets",
 ]
