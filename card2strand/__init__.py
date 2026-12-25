@@ -29,7 +29,9 @@ def register() -> None:
     if bpy is None:
         raise RuntimeError("Card2Strand register() requires running inside Blender.")
     from . import operators, properties, ui
+    from .translations import TRANSLATIONS
 
+    bpy.app.translations.register(__package__, TRANSLATIONS)
     for cls in (properties.Card2StrandSettings, *operators.CLASSES, *ui.CLASSES):
         bpy.utils.register_class(cls)
     bpy.types.Scene.card2strand = PointerProperty(type=properties.Card2StrandSettings)
@@ -40,6 +42,7 @@ def unregister() -> None:
         return
     from . import operators, properties, ui
 
+    bpy.app.translations.unregister(__package__)
     if hasattr(bpy.types.Scene, "card2strand"):
         del bpy.types.Scene.card2strand
     for cls in reversed((properties.Card2StrandSettings, *operators.CLASSES, *ui.CLASSES)):
