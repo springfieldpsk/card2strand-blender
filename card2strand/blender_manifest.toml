@@ -1,9 +1,9 @@
 schema_version = "1.0.0"
 
 id = "card2strand"
-version = "1.0.0"
+version = "2.0.0"
 name = "Card2Strand Hair Generator"
-tagline = "Convert hair-card meshes into volumetric 3D hair curves"
+tagline = "Generate live hair curves that follow deforming hair cards"
 maintainer = "prsk"
 type = "add-on"
 
@@ -15,3 +15,6 @@ blender_version_min = "4.2.0"
 license = [
   "SPDX:MIT",
 ]
+
+[permissions]
+files = "Export Alembic hair and reimport the file for verification"
