@@ -2,7 +2,7 @@
 
 Usage:
     python scripts/build_extension.py
-    python scripts/build_extension.py --out dist/card2strand-v1.0.0.zip
+    python scripts/build_extension.py --out dist/card2strand.zip
 """
 from __future__ import annotations
 
@@ -43,11 +43,13 @@ def build_zip(out_path: Path | None = None, *, extension_layout: bool = True) ->
             if "__pycache__" in file_path.parts or file_path.suffix not in include_exts:
                 continue
             rel = file_path.relative_to(PKG_DIR)
-            # Blender 4.2+ Extension zip puts blender_manifest.toml at archive root (or single folder);
-            # Blender 4.2+ accepts a top-level package folder containing blender_manifest.toml
-            # which ALSO works cleanly for legacy Install Add-on!
+            if not extension_layout and file_path == manifest:
+                continue
             arcname = (Path("card2strand") / rel).as_posix() if not extension_layout else rel.as_posix()
             zf.write(file_path, arcname)
+            written += 1
+        for name in ("LICENSE", "README.md"):
+            zf.write(ROOT / name, name if extension_layout else f"card2strand/{name}")
             written += 1
 
     print(f"Built {out_path} ({written} files, {out_path.stat().st_size:,} bytes)")
