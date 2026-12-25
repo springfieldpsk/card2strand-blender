@@ -10,7 +10,11 @@ from pathlib import Path
 import sys
 import tempfile
 
-import bpy
+try:
+    import bpy
+except ImportError:
+    from unittest import SkipTest
+    raise SkipTest("Run with Blender --background -P tests/test_blender_integration.py")
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -93,6 +97,7 @@ def run_integration_test() -> None:
     collider_obj = _create_sphere_mesh("TestCollider", (0.0, 0.0, 1.30), 0.085)
 
     settings = bpy.context.scene.card2strand
+    settings.pipeline = "CLASSIC"
     settings.source_mesh = hair_obj
     settings.scalp_mesh = scalp_obj
     settings.collider_mesh = collider_obj

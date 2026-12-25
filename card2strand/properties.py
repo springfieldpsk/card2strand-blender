@@ -4,6 +4,7 @@ from __future__ import annotations
 import bpy
 from bpy.props import (
     BoolProperty,
+    EnumProperty,
     FloatProperty,
     FloatVectorProperty,
     IntProperty,
@@ -20,7 +21,52 @@ def _poll_curves(self, obj: bpy.types.Object) -> bool:
     return obj is not None and obj.type == "CURVES"
 
 
+def _switch_pipeline(settings, context):
+    live = settings.pipeline == "NEXT_GEN"
+    settings.n_strands = 5000 if live else 18000
+    settings.points_per_strand = 28 if live else 16
+    settings.min_island_tris = 2 if live else 8
+    settings.tip_radius_ratio = .08 if live else .30
+    if settings.output_name in {"HairStrands_18k", "Hair • Silk"}:
+        settings.output_name = "Hair • Silk" if live else "HairStrands_18k"
+
+
 class Card2StrandSettings(bpy.types.PropertyGroup):
+    pipeline: EnumProperty(
+        name="Pipeline", translation_context="Card2Strand", items=[
+            ("NEXT_GEN", "Next Gen", "UV isolines, secondary locks and live Surface Follow"),
+            ("CLASSIC", "Classic", "Static volumetric scatter, optional scalp snap and UV-less fallback"),
+        ], default="NEXT_GEN", update=_switch_pipeline,
+    )
+    flow_axis: EnumProperty(
+        name="Across Strand", items=[
+            ("AUTO", "Auto per Island", "Find the transverse UV axis on each card"),
+            ("U", "U", "Trace constant U along V"),
+            ("V", "V", "Trace constant V along U"),
+            ("FIELD", "Float Attribute", "Trace a transverse Float point attribute on the evaluated mesh"),
+        ], default="AUTO",
+    )
+    flow_attribute: StringProperty(name="Flow Attribute", default="strand_u")
+    reverse_flow: BoolProperty(name="Reverse Roots / Tips", default=False)
+    bundle_size: IntProperty(name="Strands per Lock", default=86, min=2, max=1024)
+    sweep: FloatProperty(name="Sweep", translation_context="Card2Strand", min=0, max=3, default=1.38)
+    spread: FloatProperty(name="Spread", translation_context="Card2Strand", min=0, max=3, default=.76)
+    volume_clump: FloatProperty(name="Tip Clumping", min=0, max=3, default=1.62)
+    stagger: FloatProperty(name="Tip Stagger", min=0, max=3, default=.80)
+    contrast: FloatProperty(name="Tone Contrast", min=0, max=3, default=1.68)
+    radius_scale: FloatProperty(name="Body Radius Scale", min=.05, max=2, default=.72)
+    max_shift_mm: FloatProperty(name="Max Shift (mm)", min=.01, max=100, default=30)
+    wisp_fraction: FloatProperty(name="Wisp Fraction", min=0, max=.25, default=.015, precision=3)
+    undercoat: FloatProperty(name="Back Undercoat", min=0, max=1, default=.28)
+    flyaway_scale: FloatProperty(name="Flyaway Reach", min=0, max=3, default=.80)
+    fringe_layers: BoolProperty(name="Layer Front Bangs", default=False,
+        description="Split front tips into base, ridges and wisps relative to Head Center (+Z up, -Y front)")
+    fringe_width_mm: FloatProperty(name="Half Width (mm)", min=1, max=500, default=85)
+    fringe_front_mm: FloatProperty(name="Front Distance (mm)", min=0, max=500, default=35)
+    fringe_height_mm: FloatProperty(name="Tip Z Range (± mm)", min=1, max=500, default=75)
+    window_strength: FloatProperty(name="Window Sheen", min=0, max=2, default=.28,
+        description="Camera-only Kajiya-Kay highlight, zero disables this lobe")
+    show_volume_panel: BoolProperty(name="Secondary Locks", default=False)
     # --- Input objects ---
     source_mesh: PointerProperty(
         name="Hair Cards Mesh",
@@ -70,7 +116,7 @@ class Card2StrandSettings(bpy.types.PropertyGroup):
     min_island_tris: IntProperty(
         name="Min Island Tris",
         description="Ignore micro UV islands with fewer triangles than this threshold",
-        default=8,
+        default=2,
         min=1,
         max=500,
     )
@@ -102,7 +148,7 @@ class Card2StrandSettings(bpy.types.PropertyGroup):
     n_strands: IntProperty(
         name="Total Strands",
         description="Total number of 3D volumetric hair curves to generate",
-        default=18_000,
+        default=5_000,
         min=100,
         max=200_000,
         soft_min=1_000,
@@ -111,7 +157,7 @@ class Card2StrandSettings(bpy.types.PropertyGroup):
     points_per_strand: IntProperty(
         name="Points / Strand",
         description="Number of control points along each curve",
-        default=16,
+        default=28,
         min=4,
         max=64,
     )
@@ -161,7 +207,7 @@ class Card2StrandSettings(bpy.types.PropertyGroup):
     )
     root_radius_mm: FloatProperty(
         name="Root Radius (mm)",
-        description="Base strand radius at root in millimeters (0.33 mm calibrated for 18k strands)",
+        description="Base radius before taper and secondary lock variation, in millimeters",
         default=0.33,
         min=0.05,
         max=2.5,
@@ -170,7 +216,7 @@ class Card2StrandSettings(bpy.types.PropertyGroup):
     tip_radius_ratio: FloatProperty(
         name="Tip Radius Ratio",
         description="Fraction of root radius retained at strand tip",
-        default=0.30,
+        default=0.08,
         min=0.05,
         max=1.0,
         subtype="FACTOR",
@@ -225,7 +271,7 @@ class Card2StrandSettings(bpy.types.PropertyGroup):
     mat_roughness: FloatProperty(
         name="Roughness",
         description="Chiang longitudinal roughness",
-        default=0.26,
+        default=0.30,
         min=0.05,
         max=1.0,
         precision=2,
@@ -233,7 +279,7 @@ class Card2StrandSettings(bpy.types.PropertyGroup):
     mat_radial_roughness: FloatProperty(
         name="Radial Roughness",
         description="Chiang azimuthal/radial roughness",
-        default=0.34,
+        default=0.38,
         min=0.05,
         max=1.0,
         precision=2,
@@ -267,7 +313,7 @@ class Card2StrandSettings(bpy.types.PropertyGroup):
     output_name: StringProperty(
         name="Output Name",
         description="Name of the generated Blender CURVES object",
-        default="HairStrands_18k",
+        default="Hair • Silk",
     )
     replace_existing: BoolProperty(
         name="Replace Existing",
@@ -291,7 +337,7 @@ class Card2StrandSettings(bpy.types.PropertyGroup):
         name="Alembic File",
         description="Destination .abc file path",
         subtype="FILE_PATH",
-        default="//hair_strands_18k.abc",
+        default="//hair_strands.abc",
     )
     alembic_use_scene_range: BoolProperty(
         name="Animated (Scene Range)",
@@ -320,7 +366,7 @@ class Card2StrandSettings(bpy.types.PropertyGroup):
     )
 
     # --- UI foldouts & status readout ---
-    show_topology_panel: BoolProperty(name="Topology & Shell Filter", default=True)
-    show_shading_panel: BoolProperty(name="Color & Material", default=True)
+    show_topology_panel: BoolProperty(name="Topology & Shell Filter", default=False)
+    show_shading_panel: BoolProperty(name="Color & Material", default=False)
     show_alembic_panel: BoolProperty(name="Alembic Export", default=False)
     last_status: StringProperty(name="Last Status", default="")

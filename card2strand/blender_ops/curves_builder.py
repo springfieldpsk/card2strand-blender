@@ -7,6 +7,30 @@ import bpy
 import numpy as np
 
 
+def previous_output(name, replace_existing):
+    obj = bpy.data.objects.get(name) if replace_existing else None
+    if obj and (obj.type != "CURVES" or not obj.get("c2s_generated") or obj.library or obj.override_library):
+        raise ValueError(f"'{name}' is not a local Card2Strand output. Choose a new Output Name.")
+    return obj
+
+
+def remove_output(obj):
+    """Only dispose of generated, unshared data owned by this output."""
+    data = obj.data
+    groups = [m.node_group for m in obj.modifiers if m.type == "NODES" and m.node_group
+              and m.node_group.get("c2s_generated")]
+    materials = [m for m in data.materials if m and m.get("c2s_generated")]
+    bpy.data.objects.remove(obj, do_unlink=True)
+    if not data.users:
+        bpy.data.hair_curves.remove(data)
+    for group in groups:
+        if not group.users:
+            bpy.data.node_groups.remove(group)
+    for mat in materials:
+        if not mat.users:
+            bpy.data.materials.remove(mat)
+
+
 def create_hair_curves_object(
     name: str,
     result: dict[str, Any],
@@ -37,13 +61,7 @@ def create_hair_curves_object(
 
     n_strands, m_points, _ = positions.shape
 
-    if replace_existing and name in bpy.data.objects:
-        old_obj = bpy.data.objects[name]
-        old_data = old_obj.data
-        bpy.data.objects.remove(old_obj, do_unlink=True)
-        if old_data is not None and old_data.users == 0:
-            if hasattr(bpy.data, "hair_curves") and old_data.name in bpy.data.hair_curves:
-                bpy.data.hair_curves.remove(old_data)
+    previous = previous_output(name, replace_existing)
 
     curves_data = bpy.data.hair_curves.new(name=name)
     curves_data.add_curves([int(m_points)] * int(n_strands))
@@ -94,6 +112,10 @@ def create_hair_curves_object(
         curves_data.materials.append(material)
 
     obj = bpy.data.objects.new(name, curves_data)
+    obj["c2s_generated"] = True
     target_col = collection or bpy.context.collection or bpy.context.scene.collection
     target_col.objects.link(obj)
+    if previous:
+        remove_output(previous)
+        obj.name = curves_data.name = name
     return obj

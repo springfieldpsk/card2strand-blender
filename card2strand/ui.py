@@ -15,17 +15,34 @@ class CARD2STRAND_PT_main(bpy.types.Panel):
         layout = self.layout
         settings = context.scene.card2strand
 
+        live = settings.pipeline == "NEXT_GEN"
+        layout.row(align=True).prop(settings, "pipeline", expand=True)
+        if live:
+            layout.label(text="Surface Follow  /  Cycles", icon="GEOMETRY_NODES")
         # 1. Input Objects
         box = layout.box()
         box.label(text="Input Meshes", icon="OUTLINER_OB_MESH")
         col = box.column(align=True)
         col.prop(settings, "source_mesh")
-        col.prop(settings, "scalp_mesh")
-        col.prop(settings, "collider_mesh")
+        if not live:
+            col.prop(settings, "scalp_mesh")
+            col.prop(settings, "collider_mesh")
         col.prop(settings, "head_center_obj")
-        row = box.row(align=True)
-        row.prop(settings, "use_evaluated_mesh")
-        box.prop(settings, "uv_layer_name")
+        if not live:
+            col.prop(settings, "use_evaluated_mesh")
+        if settings.source_mesh:
+            col.prop_search(settings, "uv_layer_name", settings.source_mesh.data, "uv_layers")
+        else:
+            col.prop(settings, "uv_layer_name")
+        if live:
+            col.prop(settings, "flow_axis")
+            if settings.flow_axis == "FIELD":
+                if settings.source_mesh:
+                    col.prop_search(settings, "flow_attribute", settings.source_mesh.data, "attributes")
+                else:
+                    col.prop(settings, "flow_attribute")
+            col.prop(settings, "reverse_flow")
+            col.label(text="Bind in a rest pose", icon="INFO")
 
         # 2. Topology & Shell Filter
         box = layout.box()
@@ -45,32 +62,48 @@ class CARD2STRAND_PT_main(bpy.types.Panel):
             if settings.deduplicate_inner_shells:
                 col.prop(settings, "seam_shared_verts")
                 col.prop(settings, "outward_dot_threshold")
-            box.operator("card2strand.analyze_cards", icon="VIEWZOOM")
+        box.operator("card2strand.analyze_cards", icon="VIEWZOOM")
 
         # 3. Volumetric Strand Generation
         box = layout.box()
         box.label(text="Volumetric Strands", icon="CURVES_DATA")
+        if live:
+            row = box.row(align=True)
+            row.operator("card2strand.density", text="Preview 5k").final = False
+            row.operator("card2strand.density", text="Final 50k").final = True
         col = box.column(align=True)
         col.prop(settings, "n_strands")
         col.prop(settings, "points_per_strand")
         col.prop(settings, "seed")
-        col.prop(settings, "ignore_uv")
-
-        col = box.column(align=True)
-        col.prop(settings, "clump_strength")
-        col.prop(settings, "noise_amp_mm")
-        col.prop(settings, "flyaway_ratio")
-        col.prop(settings, "thickness_scale")
+        if live:
+            col.prop(settings, "bundle_size")
+            col.prop(settings, "sweep")
+            col.prop(settings, "spread")
+            box.prop(settings, "show_volume_panel",
+                     icon="TRIA_DOWN" if settings.show_volume_panel else "TRIA_RIGHT", emboss=False)
+            if settings.show_volume_panel:
+                col = box.column(align=True)
+                for key in ("volume_clump", "stagger", "contrast", "radius_scale", "max_shift_mm",
+                            "wisp_fraction", "undercoat", "flyaway_scale", "fringe_layers"):
+                    col.prop(settings, key)
+                if settings.fringe_layers:
+                    col.prop(settings, "fringe_width_mm")
+                    col.prop(settings, "fringe_front_mm")
+                    col.prop(settings, "fringe_height_mm")
+        else:
+            col.prop(settings, "ignore_uv")
+            col.prop(settings, "clump_strength")
+            col.prop(settings, "noise_amp_mm")
+            col.prop(settings, "flyaway_ratio")
+            col.prop(settings, "thickness_scale")
+            col.prop(settings, "snap_roots_to_scalp")
+            if settings.snap_roots_to_scalp:
+                col.prop(settings, "max_root_snap_mm")
+            col.prop(settings, "collider_clearance_mm")
 
         col = box.column(align=True)
         col.prop(settings, "root_radius_mm")
         col.prop(settings, "tip_radius_ratio")
-
-        col = box.column(align=True)
-        col.prop(settings, "snap_roots_to_scalp")
-        if settings.snap_roots_to_scalp:
-            col.prop(settings, "max_root_snap_mm")
-        col.prop(settings, "collider_clearance_mm")
 
         # 4. Color & Shading
         box = layout.box()
@@ -92,6 +125,8 @@ class CARD2STRAND_PT_main(bpy.types.Panel):
                 col.prop(settings, "mat_roughness")
                 col.prop(settings, "mat_radial_roughness")
                 col.prop(settings, "mat_coat")
+                if live:
+                    col.prop(settings, "window_strength")
                 col.prop(settings, "mat_root_darkening")
                 col.prop(settings, "mat_backlit_translucency")
             box.operator("card2strand.build_material", icon="MATERIAL")
@@ -106,7 +141,14 @@ class CARD2STRAND_PT_main(bpy.types.Panel):
 
         gen_row = box.row()
         gen_row.scale_y = 1.4
-        gen_row.operator("card2strand.generate", icon="OUTLINER_OB_CURVES")
+        gen_row.enabled = context.mode == "OBJECT"
+        gen_row.operator("card2strand.generate", text="Generate & Bind" if live else "Generate Static Hair",
+                         icon="OUTLINER_OB_CURVES")
+        if context.mode != "OBJECT":
+            box.label(text="Switch to Object Mode", icon="INFO")
+        if live:
+            box.prop(settings, "export_curves_obj", text="Result")
+            box.operator("card2strand.audit", icon="CHECKMARK")
 
         # 6. Alembic Export
         box = layout.box()
@@ -119,7 +161,8 @@ class CARD2STRAND_PT_main(bpy.types.Panel):
         )
         if settings.show_alembic_panel:
             col = box.column(align=True)
-            col.prop(settings, "export_curves_obj")
+            if not live:
+                col.prop(settings, "export_curves_obj")
             col.prop(settings, "alembic_filepath")
             col.prop(settings, "alembic_use_scene_range")
             if not settings.alembic_use_scene_range:

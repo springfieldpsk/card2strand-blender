@@ -11,6 +11,8 @@ from .blender_ops import (
     extract_hair_mesh_world,
     extract_simple_mesh_world,
 )
+from .blender_ops.curves_builder import previous_output, remove_output
+from .blender_ops.live_groom import audit_live, generate_live
 from .core import (
     GenerationConfig,
     classify_hair_islands,
@@ -43,17 +45,22 @@ def _extract_and_classify(context: bpy.types.Context, settings):
     if source_obj is None:
         raise ValueError("Select a MESH object or assign 'Hair Cards Mesh' first.")
 
+    live = settings.pipeline == "NEXT_GEN"
+    flow = settings.flow_attribute.strip() if live and settings.flow_axis == "FIELD" else ""
+    if live and settings.flow_axis == "FIELD" and not flow:
+        raise ValueError("Specify a Float point attribute for transverse flow.")
     hair_data = extract_hair_mesh_world(
         source_obj,
         uv_layer_name=settings.uv_layer_name,
-        use_evaluated=settings.use_evaluated_mesh,
+        flow_attribute=flow,
+        use_evaluated=live or settings.use_evaluated_mesh,
     )
     scalp_data = extract_simple_mesh_world(
-        settings.scalp_mesh,
+        None if live else settings.scalp_mesh,
         use_evaluated=settings.use_evaluated_mesh,
     )
     collider_data = extract_simple_mesh_world(
-        settings.collider_mesh,
+        None if live else settings.collider_mesh,
         use_evaluated=settings.use_evaluated_mesh,
     )
     head_center = estimate_head_center_world(
@@ -70,6 +77,9 @@ def _extract_and_classify(context: bpy.types.Context, settings):
         hair_data["normals"],
         hair_data["mat_indices"],
         head_center,
+        source_indices=hair_data["source_indices"],
+        flow=hair_data["flow"],
+        require_paired_boundary=live and settings.deduplicate_inner_shells,
         deduplicate_inner_shells=settings.deduplicate_inner_shells,
         skip_crown_cap=settings.skip_crown_cap,
         min_tris=settings.min_island_tris,
@@ -77,6 +87,8 @@ def _extract_and_classify(context: bpy.types.Context, settings):
         seam_shared_verts_threshold=settings.seam_shared_verts,
         outward_dot_threshold=settings.outward_dot_threshold,
     )
+    if live and hair_data["uvs"] is None and not flow:
+        raise ValueError("Next Gen needs UVs or a flow attribute. Use Classic for UV-less hair.")
     return source_obj, cards, topo_report, scalp_data, collider_data, head_center
 
 
@@ -92,6 +104,7 @@ class CARD2STRAND_OT_analyze_cards(bpy.types.Operator):
         try:
             source_obj, cards, topo, _, _, _ = _extract_and_classify(context, settings)
         except Exception as exc:
+            settings.last_status = str(exc)
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
 
@@ -110,6 +123,55 @@ class CARD2STRAND_OT_analyze_cards(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def _material(obj, settings):
+    mat = build_principled_hair_material(
+        name=f"M_{obj.name}",
+        use_hair_color_attr="hair_color" in obj.data.attributes,
+        base_color=tuple(settings.fallback_base_color),
+        roughness=settings.mat_roughness,
+        radial_roughness=settings.mat_radial_roughness,
+        coat=settings.mat_coat,
+        root_darkening=settings.mat_root_darkening,
+        backlit_translucency=settings.mat_backlit_translucency,
+        replace_existing=False,
+        silk=bool(obj.get("c2s_socket")),
+        window_strength=settings.window_strength,
+    )
+    mat["c2s_generated"] = True
+    return mat
+
+
+class CARD2STRAND_OT_density(bpy.types.Operator):
+    """Set density and resolution without changing the source or styling"""
+    bl_idname = "card2strand.density"
+    bl_label = "Strand Density"
+    bl_options = {"UNDO"}
+    final: bpy.props.BoolProperty(default=False)
+
+    def execute(self, context):
+        settings = context.scene.card2strand
+        settings.n_strands = 50000 if self.final else 5000
+        settings.points_per_strand = 28
+        return {"FINISHED"}
+
+
+class CARD2STRAND_OT_audit(bpy.types.Operator):
+    """Verify evaluated roots against the live cards and detect bends over 90 degrees"""
+    bl_idname = "card2strand.audit"
+    bl_label = "Check Live Binding"
+
+    def execute(self, context):
+        settings = context.scene.card2strand
+        try:
+            settings.last_status = audit_live(_resolve_curves_obj(context, settings))
+        except Exception as exc:
+            settings.last_status = str(exc)
+            self.report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
+        self.report({"INFO"}, settings.last_status)
+        return {"FINISHED"}
+
+
 class CARD2STRAND_OT_generate(bpy.types.Operator):
     """Generate volumetric 3D hair curves from hair-card mesh islands"""
 
@@ -119,7 +181,13 @@ class CARD2STRAND_OT_generate(bpy.types.Operator):
 
     def execute(self, context: bpy.types.Context):
         settings = context.scene.card2strand
+        curves_obj = None
         try:
+            if context.mode != "OBJECT":
+                raise ValueError("Switch to Object Mode to generate hair.")
+            live = settings.pipeline == "NEXT_GEN"
+            name = settings.output_name.strip() or ("Hair • Silk" if live else "HairStrands_18k")
+            previous = previous_output(name, settings.replace_existing)
             source_obj, cards, topo, scalp_data, collider_data, head_center = _extract_and_classify(
                 context, settings
             )
@@ -135,80 +203,79 @@ class CARD2STRAND_OT_generate(bpy.types.Operator):
                 if img is not None:
                     tex_rgb = extract_blender_image_linear_rgb(img)
 
-            cfg = GenerationConfig(
-                n_strands=settings.n_strands,
-                points_per_strand=settings.points_per_strand,
-                seed=settings.seed,
-                ignore_uv=settings.ignore_uv,
-                clump_strength=settings.clump_strength,
-                noise_amp_mm=settings.noise_amp_mm,
-                flyaway_ratio=settings.flyaway_ratio,
-                thickness_scale=settings.thickness_scale,
-                root_radius_mm=settings.root_radius_mm,
-                tip_radius_ratio=settings.tip_radius_ratio,
-                snap_roots_to_scalp=settings.snap_roots_to_scalp,
-                max_root_snap_mm=settings.max_root_snap_mm,
-                collider_clearance_mm=settings.collider_clearance_mm,
-                sample_uv_colors=settings.sample_uv_colors,
-            )
-
-            res = generate_strands_from_card_meshes(
-                cards,
-                head_center=head_center,
-                config=cfg,
-                scalp_mesh=scalp_data,
-                collider_mesh=collider_data,
-                texture_linear_rgb=tex_rgb,
-                texture_origin_bottom_left=True,
-            )
-
-            mat = None
-            if settings.create_material:
-                mat = build_principled_hair_material(
-                    name=f"M_{settings.output_name}",
-                    use_hair_color_attr=bool(res.get("strand_colors") is not None),
-                    base_color=tuple(settings.fallback_base_color),
-                    roughness=settings.mat_roughness,
-                    radial_roughness=settings.mat_radial_roughness,
-                    coat=settings.mat_coat,
-                    root_darkening=settings.mat_root_darkening,
-                    backlit_translucency=settings.mat_backlit_translucency,
-                    replace_existing=settings.replace_existing,
+            # Generate into an editable collection in this view layer, even when
+            # the driver mesh is linked or hidden in a rig-only collection.
+            target_col = context.collection
+            if target_col.library or target_col.hide_render or target_col.hide_viewport:
+                target_col = context.scene.collection
+            if live:
+                curves_obj, summary = generate_live(
+                    source_obj, cards, head_center, tex_rgb, settings, target_col, name)
+            else:
+                cfg = GenerationConfig(
+                    n_strands=settings.n_strands,
+                    points_per_strand=settings.points_per_strand,
+                    seed=settings.seed,
+                    ignore_uv=settings.ignore_uv,
+                    clump_strength=settings.clump_strength,
+                    noise_amp_mm=settings.noise_amp_mm,
+                    flyaway_ratio=settings.flyaway_ratio,
+                    thickness_scale=settings.thickness_scale,
+                    root_radius_mm=settings.root_radius_mm,
+                    tip_radius_ratio=settings.tip_radius_ratio,
+                    snap_roots_to_scalp=settings.snap_roots_to_scalp,
+                    max_root_snap_mm=settings.max_root_snap_mm,
+                    collider_clearance_mm=settings.collider_clearance_mm,
+                    sample_uv_colors=settings.sample_uv_colors,
                 )
 
-            target_col = source_obj.users_collection[0] if source_obj.users_collection else context.collection
-            curves_obj = create_hair_curves_object(
-                name=settings.output_name.strip() or "HairStrands_18k",
-                result=res,
-                collection=target_col,
-                replace_existing=settings.replace_existing,
-                surface_object=settings.scalp_mesh,
-                material=mat,
-            )
-            settings.export_curves_obj = curves_obj
+                res = generate_strands_from_card_meshes(
+                    cards,
+                    head_center=head_center,
+                    config=cfg,
+                    scalp_mesh=scalp_data,
+                    collider_mesh=collider_data,
+                    texture_linear_rgb=tex_rgb,
+                    texture_origin_bottom_left=True,
+                )
 
-            if settings.hide_source_hair:
-                source_obj.hide_viewport = True
-                source_obj.hide_render = True
+                curves_obj = create_hair_curves_object(
+                    name=name, result=res, collection=target_col,
+                    replace_existing=False, surface_object=settings.scalp_mesh,
+                )
+                st = res["stats"]
+                modes = ", ".join(f"{k}:{v}" for k, v in sorted(st["param_mode_counts"].items()))
+                summary = (
+                    f"Generated {st['n_strands']:,}x{st['m_points']} strands from {st['cards_count']} cards "
+                    f"({modes}) in {st['elapsed_sec']:.2f}s | "
+                    f"UV color: {'ON' if st['sampled_uv_colors'] else 'OFF'} | "
+                    f"snapped: {st['snapped_roots']} | pushed: {st['collider_pushed_pts']}"
+                )
 
-            # Select the newly created curves object
+            if settings.create_material:
+                curves_obj.data.materials.append(_material(curves_obj, settings))
             for o in context.selected_objects:
                 o.select_set(False)
             curves_obj.select_set(True)
             context.view_layer.objects.active = curves_obj
+            if settings.hide_source_hair:
+                if not source_obj.library:
+                    source_obj.hide_render = True
+                source_obj.hide_set(True)
+            settings.source_mesh = source_obj
+            settings.export_curves_obj = curves_obj
+            # Keep the previous result intact until binding and shading have succeeded.
+            if previous:
+                remove_output(previous)
+                curves_obj.name = curves_obj.data.name = name
 
         except Exception as exc:
+            if curves_obj:
+                remove_output(curves_obj)
+            settings.last_status = str(exc)
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
 
-        st = res["stats"]
-        modes = ", ".join(f"{k}:{v}" for k, v in sorted(st["param_mode_counts"].items()))
-        summary = (
-            f"Generated {st['n_strands']:,}x{st['m_points']} strands from {st['cards_count']} cards "
-            f"({modes}) in {st['elapsed_sec']:.2f}s | "
-            f"UV color: {'ON' if st['sampled_uv_colors'] else 'OFF'} | "
-            f"snapped: {st['snapped_roots']} | pushed: {st['collider_pushed_pts']}"
-        )
         settings.last_status = summary
         self.report({"INFO"}, summary)
         return {"FINISHED"}
@@ -229,19 +296,14 @@ class CARD2STRAND_OT_build_material(bpy.types.Operator):
             return {"CANCELLED"}
 
         has_color = "hair_color" in curves_obj.data.attributes
-        mat = build_principled_hair_material(
-            name=f"M_{curves_obj.name}",
-            use_hair_color_attr=has_color,
-            base_color=tuple(settings.fallback_base_color),
-            roughness=settings.mat_roughness,
-            radial_roughness=settings.mat_radial_roughness,
-            coat=settings.mat_coat,
-            root_darkening=settings.mat_root_darkening,
-            backlit_translucency=settings.mat_backlit_translucency,
-            replace_existing=True,
-        )
-        curves_obj.data.materials.clear()
-        curves_obj.data.materials.append(mat)
+        mat = _material(curves_obj, settings)
+        old = curves_obj.data.materials[0] if curves_obj.data.materials else None
+        if curves_obj.data.materials:
+            curves_obj.data.materials[0] = mat
+        else:
+            curves_obj.data.materials.append(mat)
+        if old and old.get("c2s_generated") and not old.users:
+            bpy.data.materials.remove(old)
 
         msg = f"Assigned material '{mat.name}' to '{curves_obj.name}' (hair_color={'ON' if has_color else 'OFF'})"
         settings.last_status = msg
@@ -275,6 +337,8 @@ class CARD2STRAND_OT_export_alembic(bpy.types.Operator):
             f_end = settings.alembic_frame_end
 
         try:
+            if curves_obj.get("c2s_socket"):
+                audit_live(curves_obj)
             rep = export_curves_to_alembic(
                 curves_obj,
                 settings.alembic_filepath,
@@ -292,7 +356,7 @@ class CARD2STRAND_OT_export_alembic(bpy.types.Operator):
         if "verify" in rep:
             v = rep["verify"]
             v_str = (
-                f" | verified {v['imported_curves']:,} curves, "
+                f" | verified {v['imported_curves']:,} curves at {v['checked_frames']}, "
                 f"radius={'OK' if v['has_radius'] else 'MISSING'}, "
                 f"err={v['max_pos_err_m']} m"
             )
@@ -303,6 +367,8 @@ class CARD2STRAND_OT_export_alembic(bpy.types.Operator):
 
 
 CLASSES = (
+    CARD2STRAND_OT_density,
+    CARD2STRAND_OT_audit,
     CARD2STRAND_OT_analyze_cards,
     CARD2STRAND_OT_generate,
     CARD2STRAND_OT_build_material,

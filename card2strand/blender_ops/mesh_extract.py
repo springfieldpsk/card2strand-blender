@@ -21,6 +21,7 @@ def extract_hair_mesh_world(
     obj: bpy.types.Object,
     *,
     uv_layer_name: str = "",
+    flow_attribute: str = "",
     use_evaluated: bool = True,
 ) -> dict[str, Any]:
     """Extract triangulated world-space vertices, normals, UVs, and material indices.
@@ -33,8 +34,20 @@ def extract_hair_mesh_world(
 
     mesh, eval_owner = _acquire_mesh(obj, use_evaluated=use_evaluated)
     try:
-        mat_world = obj.matrix_world
+        mat_world = (eval_owner or obj).matrix_world
         mat_nrm = mat_world.to_3x3().inverted_safe().transposed()
+
+        if not mesh.polygons:
+            raise ValueError("Source mesh has no faces.")
+        if uv_layer_name and uv_layer_name not in mesh.uv_layers:
+            raise ValueError(f"UV map '{uv_layer_name}' was not found.")
+        flow = None
+        if flow_attribute:
+            attribute = mesh.attributes.get(flow_attribute)
+            if not attribute or attribute.data_type != "FLOAT" or attribute.domain != "POINT":
+                raise ValueError(f"Expected a Float point attribute named '{flow_attribute}'.")
+            flow = np.empty(len(mesh.vertices), np.float32)
+            attribute.data.foreach_get("value", flow)
 
         uv_layer = None
         if mesh.uv_layers:
@@ -47,6 +60,7 @@ def extract_hair_mesh_world(
         mesh.calc_loop_triangles()
 
         h_verts: list[tuple[float, float, float]] = []
+        source_indices = []
         h_nrms: list[tuple[float, float, float]] = []
         h_uvs: list[tuple[float, float]] = []
         h_tris: list[tuple[int, int, int]] = []
@@ -73,6 +87,7 @@ def extract_hair_mesh_world(
                 if idx is None:
                     idx = len(h_verts)
                     key_map[key] = idx
+                    source_indices.append(vi)
                     v = verts[vi]
                     co_w = mat_world @ v.co
                     h_verts.append((co_w.x, co_w.y, co_w.z))
@@ -87,6 +102,8 @@ def extract_hair_mesh_world(
             h_mats.append(int(tri.material_index))
 
         return {
+            "source_indices": np.asarray(source_indices, dtype=np.int32),
+            "flow": flow[source_indices] if flow is not None else None,
             "vertices": np.asarray(h_verts, dtype=np.float32),
             "normals": np.asarray(h_nrms, dtype=np.float32),
             "uvs": np.asarray(h_uvs, dtype=np.float32) if uv_data is not None else None,
