@@ -31,6 +31,8 @@ def build_principled_hair_material(
     backlit_translucency: float = 0.14,
     flyaway_shadow_alpha: float = 0.45,
     replace_existing: bool = True,
+    silk: bool = False,
+    window_strength: float = .28,
 ) -> bpy.types.Material:
     """Build an anti-flicker Principled Hair BSDF (Chiang) Cycles material.
 
@@ -104,6 +106,15 @@ def build_principled_hair_material(
         )
         base_out = col_src.outputs["Color"]
 
+    if silk and not use_hair_color_attr:
+        tone = add_node("ShaderNodeAttribute", -750, 730)
+        tone.attribute_name = "hair_tone"
+        tinted = add_node("ShaderNodeVectorMath", -500, 680)
+        tinted.operation = "SCALE"
+        links.new(base_out, tinted.inputs[0])
+        links.new(tone.outputs["Fac"], tinted.inputs["Scale"])
+        base_out = tinted.outputs[0]
+
     # Multiply base color by (root_AO * rand_brightness)
     col_mul = add_node("ShaderNodeMix", -140, 340)
     col_mul.data_type = "RGBA"
@@ -135,6 +146,12 @@ def build_principled_hair_material(
 
     # Subtle backlit translucency toward tips
     shader_out = bsdf.outputs["BSDF"]
+    if silk:
+        mat.cycles.emission_sampling = "NONE"
+        snap_rand.inputs[1].default_value = .02
+        bsdf.inputs["Random Roughness"].default_value = .02
+        shader_out = _silk_reflection(nt, bsdf, window_strength)
+
     if backlit_translucency > 1e-4:
         translucent = add_node("ShaderNodeBsdfTranslucent", 100, -40)
         links.new(final_col_out, translucent.inputs["Color"])
@@ -149,7 +166,7 @@ def build_principled_hair_material(
 
         mix_tr = add_node("ShaderNodeMixShader", 360, 220)
         links.new(tr_fac.outputs["Result"], mix_tr.inputs["Fac"])
-        links.new(bsdf.outputs["BSDF"], mix_tr.inputs[1])
+        links.new(shader_out, mix_tr.inputs[1])
         links.new(translucent.outputs["BSDF"], mix_tr.inputs[2])
         shader_out = mix_tr.outputs["Shader"]
 
@@ -157,7 +174,7 @@ def build_principled_hair_material(
     if flyaway_shadow_alpha > 1e-4:
         lp = add_node("ShaderNodeLightPath", 100, 560)
         fly_attr = add_node("ShaderNodeAttribute", -140, 560)
-        fly_attr.attribute_name = "is_flyaway"
+        fly_attr.attribute_name = "fuzz" if silk else "is_flyaway"
 
         sh_w = add_node("ShaderNodeMath", 100, 440)
         sh_w.operation = "MULTIPLY"
@@ -179,3 +196,86 @@ def build_principled_hair_material(
     out_node = add_node("ShaderNodeOutputMaterial", 820, 220)
     links.new(shader_out, out_node.inputs["Surface"])
     return mat
+
+
+def _silk_reflection(nt, hair_bsdf, strength):
+    """Chiang plus a fine reflection lobe and a camera-only window highlight."""
+    nodes, links = nt.nodes, nt.links
+    # 1. Crisp micro-fiber secondary reflection lobe (pearl-cool sheen)
+    refl = nodes.new("ShaderNodeBsdfHair")
+    refl.name = "Silk • Fibre reflection"
+    refl.component = "Reflection"
+    refl.location = (180, 700)
+    refl.inputs["Color"].default_value = (0.042, 0.045, 0.052, 1.0)
+    refl.inputs["RoughnessU"].default_value = 0.058
+    refl.inputs["RoughnessV"].default_value = 0.215
+    refl.inputs["Offset"].default_value = 0.024
+
+    add_dual = nodes.new("ShaderNodeAddShader")
+    add_dual.name = "Silk • Silk dual reflection"
+    add_dual.location = (400, 480)
+    links.new(hair_bsdf.outputs[0], add_dual.inputs[0])
+    links.new(refl.outputs[0], add_dual.inputs[1])
+
+    if strength <= 0.:
+        return add_dual.outputs[0]
+
+    # 2. Narrow tangent-aligned Kajiya-Kay window sheen (camera rays only, zero GI noise)
+    geom = nodes.new("ShaderNodeNewGeometry")
+    geom.name = "Silk • Fibre frame"
+    geom.location = (-1040, 960)
+    lp = nodes.new("ShaderNodeLightPath")
+    lp.location = (20, 1200)
+
+    def vec(op, a, b, name, xy):
+        nd = nodes.new("ShaderNodeVectorMath")
+        nd.operation = op
+        nd.name = "Silk • " + name
+        nd.location = xy
+        if hasattr(a, "node"):
+            links.new(a, nd.inputs[0])
+        else:
+            nd.inputs[0].default_value = a
+        if b is not None:
+            if hasattr(b, "node"):
+                links.new(b, nd.inputs[1])
+            else:
+                nd.inputs[1].default_value = b
+        return nd.outputs["Value" if op == "DOT_PRODUCT" else "Vector"]
+
+    def scl(op, a, b, name, xy):
+        nd = nodes.new("ShaderNodeMath")
+        nd.operation = op
+        nd.name = "Silk • " + name
+        nd.location = xy
+        if hasattr(a, "node"):
+            links.new(a, nd.inputs[0])
+        else:
+            nd.inputs[0].default_value = a
+        if hasattr(b, "node"):
+            links.new(b, nd.inputs[1])
+        else:
+            nd.inputs[1].default_value = b
+        return nd.outputs[0]
+
+    hv = vec("ADD", geom.outputs["Incoming"], (-0.28, -0.743, 0.603), "Key + view", (-820, 960))
+    hv = vec("NORMALIZE", hv, None, "Half vector", (-640, 960))
+    dot = vec("DOT_PRODUCT", geom.outputs["Tangent"], hv, "T dot H", (-460, 960))
+    dot2 = scl("MULTIPLY", dot, dot, "Angular deviation", (-280, 960))
+    ang = scl("SUBTRACT", 1.0, dot2, "Sine squared", (-100, 960))
+    amp = scl("POWER", ang, 132.0, "Silk lobe", (80, 960))
+    cam = scl("MULTIPLY", amp, lp.outputs["Is Camera Ray"], "Primary only", (260, 960))
+    shine = scl("MULTIPLY", cam, strength, "Window intensity", (440, 960))
+
+    em = nodes.new("ShaderNodeEmission")
+    em.name = "Silk • Soft window catch"
+    em.location = (620, 960)
+    em.inputs["Color"].default_value = (0.94, 0.96, 1.0, 1.0)
+    links.new(shine, em.inputs["Strength"])
+
+    add_fin = nodes.new("ShaderNodeAddShader")
+    add_fin.name = "Silk • Hair finishing"
+    add_fin.location = (640, 560)
+    links.new(add_dual.outputs[0], add_fin.inputs[0])
+    links.new(em.outputs[0], add_fin.inputs[1])
+    return add_fin.outputs[0]
