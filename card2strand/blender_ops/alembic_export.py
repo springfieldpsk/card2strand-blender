@@ -65,6 +65,8 @@ def export_curves_to_alembic(
     prev_active = view_layer.objects.active
     prev_selected = [o for o in bpy.context.scene.objects if o.select_get()]
 
+    scene = bpy.context.scene
+    current, subframe = scene.frame_current, scene.frame_subframe
     temp_mod = None
     temp_ng = None
     try:
@@ -76,7 +78,7 @@ def export_curves_to_alembic(
         if is_animated and use_anim_time_tag:
             temp_mod, temp_ng = _attach_anim_time_tag(curves_obj)
 
-        bpy.ops.wm.alembic_export(
+        result = bpy.ops.wm.alembic_export(
             filepath=str(abc_path),
             start=f_start,
             end=f_end,
@@ -90,13 +92,19 @@ def export_curves_to_alembic(
             as_background_job=False,
             evaluation_mode="RENDER",
         )
+        if result != {"FINISHED"}:
+            raise RuntimeError("Alembic export was cancelled.")
+        verified = None
+        if verify_roundtrip:
+            verified = _verify_alembic_curves_in_scene(abc_path, curves_obj, f_start, f_end)
     finally:
         if temp_mod is not None and temp_mod.name in curves_obj.modifiers:
             curves_obj.modifiers.remove(temp_mod)
         if temp_ng is not None and temp_ng.users == 0:
             bpy.data.node_groups.remove(temp_ng)
 
-        for o in bpy.context.scene.objects:
+        scene.frame_set(current, subframe=subframe)
+        for o in bpy.context.selected_objects:
             o.select_set(False)
         for o in prev_selected:
             if o.name in bpy.data.objects:
@@ -114,8 +122,8 @@ def export_curves_to_alembic(
         "source_points": len(curves_obj.data.points),
     }
 
-    if verify_roundtrip:
-        report["verify"] = _verify_alembic_curves_in_scene(abc_path, curves_obj, f_start)
+    if verified is not None:
+        report["verify"] = verified
 
     return report
 
@@ -123,13 +131,14 @@ def export_curves_to_alembic(
 def _verify_alembic_curves_in_scene(
     abc_path: Path,
     source_obj: bpy.types.Object,
-    frame_check: int,
+    start: int,
+    end: int,
 ) -> dict[str, Any]:
     """Import exported Alembic temporarily into current scene, compare point error, and clean up."""
     before_names = set(bpy.data.objects.keys())
     before_cache_names = set(bpy.data.cache_files.keys())
 
-    bpy.ops.wm.alembic_import(filepath=str(abc_path), as_background_job=False)
+    bpy.ops.wm.alembic_import(filepath=str(abc_path), as_background_job=False, set_frame_range=False)
     new_objs = [bpy.data.objects[n] for n in bpy.data.objects.keys() if n not in before_names]
     imp_curves = [o for o in new_objs if o.type == "CURVES"]
 
@@ -137,29 +146,31 @@ def _verify_alembic_curves_in_scene(
         if not imp_curves:
             raise RuntimeError("Alembic verification failed: imported archive contains no CURVES object.")
         imp_obj = imp_curves[0]
-        bpy.context.scene.frame_set(frame_check)
-        depsgraph = bpy.context.evaluated_depsgraph_get()
-        ev_imp = imp_obj.evaluated_get(depsgraph).data
-        ev_src = source_obj.evaluated_get(depsgraph).data
-
-        n_imp_curves = len(ev_imp.curves)
-        n_imp_pts = len(ev_imp.points)
-        n_src_pts = len(ev_src.points)
-
-        has_radius = "radius" in ev_imp.attributes
-        max_pos_err = None
-        if n_imp_pts == n_src_pts and n_src_pts > 0:
-            p_imp = np.empty(n_imp_pts * 3, dtype=np.float32)
-            p_src = np.empty(n_src_pts * 3, dtype=np.float32)
+        frames = sorted({start, (start + end) // 2, end})
+        maximum = 0.
+        for frame in frames:
+            bpy.context.scene.frame_set(frame)
+            depsgraph = bpy.context.evaluated_depsgraph_get()
+            ev_imp = imp_obj.evaluated_get(depsgraph).data
+            ev_src = source_obj.evaluated_get(depsgraph).data
+            count = len(ev_src.points)
+            if (not count or len(ev_imp.points) != count or len(ev_imp.curves) != len(ev_src.curves)
+                    or "radius" not in ev_imp.attributes):
+                raise RuntimeError(f"Alembic topology or radius mismatch at frame {frame}.")
+            p_imp = np.empty(count * 3, dtype=np.float32)
+            p_src = np.empty_like(p_imp)
             ev_imp.attributes["position"].data.foreach_get("vector", p_imp)
             ev_src.attributes["position"].data.foreach_get("vector", p_src)
-            max_pos_err = round(float(np.max(np.abs(p_imp - p_src))), 7)
-
+            error = float(np.max(np.abs(p_imp - p_src)))
+            if not np.isfinite(error) or error > 1.e-5:
+                raise RuntimeError(f"Alembic position error at frame {frame}: {error:.7f} m.")
+            maximum = max(maximum, error)
         return {
-            "imported_curves": int(n_imp_curves),
-            "imported_points": int(n_imp_pts),
-            "has_radius": bool(has_radius),
-            "max_pos_err_m": max_pos_err,
+            "imported_curves": len(ev_imp.curves),
+            "imported_points": count,
+            "has_radius": True,
+            "checked_frames": frames,
+            "max_pos_err_m": round(maximum, 7),
         }
     finally:
         orphan_ids = []
