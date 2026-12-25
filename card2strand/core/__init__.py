@@ -1,5 +1,6 @@
 """Core pure-NumPy Card-to-Strand algorithms (zero third-party dependencies)."""
 from .fringe_layers import FringeLayers, layer_fringe
+from .isoline import trace_isolines
 from .strand_volume import StrandVolume, project_volume, volume_offsets
 from .color_sampling import (
     bilinear_sample_image,
@@ -43,5 +44,6 @@ __all__ = [
     "project_volume",
     "sample_halton_disk",
     "srgb_to_linear",
+    "trace_isolines",
     "volume_offsets",
 ]

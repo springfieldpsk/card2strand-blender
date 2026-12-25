@@ -44,6 +44,9 @@ class CardMesh:
     out_dot: float = 1.0
     length_m: float = 0.0
     width_m: float = 0.0
+    # Map a split UV island back to the evaluated mesh used by Geometry Nodes.
+    source_indices: np.ndarray | None = None
+    flow: np.ndarray | None = None
 
 
 def connected_components_from_faces(n_verts: int, faces: np.ndarray) -> tuple[int, np.ndarray]:
@@ -406,6 +409,9 @@ def classify_hair_islands(
     seam_weld_mm: float = 0.2,
     seam_shared_verts_threshold: int = 8,
     outward_dot_threshold: float = 0.05,
+    source_indices: np.ndarray | None = None,
+    flow: np.ndarray | None = None,
+    require_paired_boundary: bool = False,
 ) -> tuple[list[CardMesh], dict[str, Any]]:
     """Split a triangulated hair-card mesh into UV islands, pair double shells, and estimate thickness.
 
@@ -480,8 +486,16 @@ def classify_hair_islands(
                 if o != cid:
                     nbrs[o] += 1
 
+        boundary_size = 0
+        if require_paired_boundary and nbrs:
+            edges = np.sort(np.vstack([cf[:, [0, 1]], cf[:, [1, 2]], cf[:, [2, 0]]]), axis=1)
+            edges, frequencies = np.unique(edges, axis=0, return_counts=True)
+            boundary_size = len(np.unique(edges[frequencies == 1]))
+
         islands[cid] = {
+            "boundary_size": boundary_size,
             "island_id": cid,
+            "indices": vs,
             "mat_idx": int(h_mats[fl[0]]),
             "n_tris": len(fl),
             "n_verts": len(vs),
@@ -500,7 +514,9 @@ def classify_hair_islands(
     seam_adj: dict[int, set[int]] = defaultdict(set)
     for cid, info in islands.items():
         for o, cnt in info["nbrs"].items():
-            if cnt >= seam_shared_verts_threshold:
+            # One shared side between adjacent strips is not a second shell.
+            perimeter = max(info["boundary_size"], islands[o]["boundary_size"])
+            if cnt >= seam_shared_verts_threshold and cnt >= .70 * perimeter:
                 seam_adj[cid].add(o)
                 seam_adj[o].add(cid)
 
@@ -560,8 +576,9 @@ def classify_hair_islands(
 
         if deduplicate_inner_shells and len(grp) > 1:
             pos_outer = [x for x in cands if x["out_dot"] >= outward_dot_threshold]
-            if not pos_outer:
-                # Curved lock where both faces have negative dot to head center: keep most outward shell
+            if not pos_outer or (require_paired_boundary and len(grp) == 2):
+                # A stitched pair can have two positive scores when the
+                # estimated head center lies inside the lock.
                 pos_outer = [max(cands, key=lambda x: (x["out_dot"], x["n_tris"]))]
             outer_ids = {x["island_id"] for x in pos_outer}
             inner_g = [islands[c] for c in grp if c not in outer_ids]
@@ -598,6 +615,8 @@ def classify_hair_islands(
                     out_dot=float(x["out_dot"]),
                     length_m=float(x["length_m"]),
                     width_m=float(x["width_m"]),
+                    source_indices=(source_indices[x["indices"]] if source_indices is not None else x["indices"]),
+                    flow=flow[x["indices"]] if flow is not None else None,
                 )
             )
 
