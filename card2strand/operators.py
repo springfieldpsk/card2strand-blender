@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import bpy
+import numpy as np
+from collections import Counter
 
 from .blender_ops import (
     build_principled_hair_material,
@@ -13,6 +15,7 @@ from .blender_ops import (
 )
 from .blender_ops.curves_builder import previous_output, remove_output
 from .blender_ops.live_groom import audit_live, generate_live
+from .core.regions import estimate_origin, head_layout
 from .core import (
     GenerationConfig,
     classify_hair_islands,
@@ -70,6 +73,10 @@ def _extract_and_classify(context: bpy.types.Context, settings):
         head_center_obj=settings.head_center_obj,
     )
 
+    if live and settings.head_center_obj is None and settings.smart_filter:
+        estimate = estimate_origin(hair_data["vertices"])
+        if estimate is not None:
+            head_center = estimate
     cards, topo_report = classify_hair_islands(
         hair_data["vertices"],
         hair_data["faces"],
@@ -89,7 +96,17 @@ def _extract_and_classify(context: bpy.types.Context, settings):
     )
     if live and hair_data["uvs"] is None and not flow:
         raise ValueError("Next Gen needs UVs or a flow attribute. Use Classic for UV-less hair.")
-    return source_obj, cards, topo_report, scalp_data, collider_data, head_center
+    layout = None
+    rotation = np.eye(3)
+    if live and cards:
+        if settings.head_center_obj is not None:
+            rotation = np.array(settings.head_center_obj.matrix_world.to_quaternion().to_matrix(), float)
+        for card in cards:
+            card.vertices = (card.vertices - head_center) @ rotation
+        layout = head_layout(cards, radius=settings.head_radius_mm * .001,
+                             smart=settings.smart_filter, clean_shells=settings.deduplicate_inner_shells,
+                             low_cut=settings.low_root_cut, partition_cap=False)
+    return source_obj, cards, topo_report, scalp_data, collider_data, head_center, layout, rotation
 
 
 class CARD2STRAND_OT_analyze_cards(bpy.types.Operator):
@@ -102,7 +119,7 @@ class CARD2STRAND_OT_analyze_cards(bpy.types.Operator):
     def execute(self, context: bpy.types.Context):
         settings = context.scene.card2strand
         try:
-            source_obj, cards, topo, _, _, _ = _extract_and_classify(context, settings)
+            source_obj, cards, topo, _, _, _, layout, _ = _extract_and_classify(context, settings)
         except Exception as exc:
             settings.last_status = str(exc)
             self.report({"ERROR"}, str(exc))
@@ -118,6 +135,12 @@ class CARD2STRAND_OT_analyze_cards(bpy.types.Operator):
             f"{topo['outer_cards']} outer cards, {topo['inner_shells_skipped']} inner skipped | "
             f"thickness: {thick_str}"
         )
+        if layout:
+            excluded = Counter(layout.excluded.values())
+            summary += (f" | {len(layout.main)} main, {len(layout.cap)} cap, "
+                        f"{excluded['inward']} inward, {excluded['low']} low, "
+                        f"{excluded['fragment']} fragments | "
+                        f"{'full head' if layout.full_head else 'partial groom'}")
         settings.last_status = summary
         self.report({"INFO"}, summary)
         return {"FINISHED"}
@@ -188,7 +211,7 @@ class CARD2STRAND_OT_generate(bpy.types.Operator):
             live = settings.pipeline == "NEXT_GEN"
             name = settings.output_name.strip() or ("Hair • Silk" if live else "HairStrands_18k")
             previous = previous_output(name, settings.replace_existing)
-            source_obj, cards, topo, scalp_data, collider_data, head_center = _extract_and_classify(
+            source_obj, cards, topo, scalp_data, collider_data, head_center, layout, rotation = _extract_and_classify(
                 context, settings
             )
             if not cards:
@@ -210,7 +233,7 @@ class CARD2STRAND_OT_generate(bpy.types.Operator):
                 target_col = context.scene.collection
             if live:
                 curves_obj, summary = generate_live(
-                    source_obj, cards, head_center, tex_rgb, settings, target_col, name)
+                    source_obj, layout, head_center, rotation, tex_rgb, settings, target_col, name)
             else:
                 cfg = GenerationConfig(
                     n_strands=settings.n_strands,

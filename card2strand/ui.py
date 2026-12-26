@@ -55,6 +55,10 @@ class CARD2STRAND_PT_main(bpy.types.Panel):
         )
         if settings.show_topology_panel:
             col = box.column(align=True)
+            if live:
+                col.prop(settings, "smart_filter")
+                if settings.smart_filter:
+                    col.prop(settings, "low_root_cut")
             col.prop(settings, "deduplicate_inner_shells")
             col.prop(settings, "skip_crown_cap")
             col.prop(settings, "min_island_tris")
@@ -76,6 +80,17 @@ class CARD2STRAND_PT_main(bpy.types.Panel):
         col.prop(settings, "points_per_strand")
         col.prop(settings, "seed")
         if live:
+            box.prop(settings, "show_regions_panel",
+                     icon="TRIA_DOWN" if settings.show_regions_panel else "TRIA_RIGHT", emboss=False)
+            if settings.show_regions_panel:
+                col = box.column(align=True)
+                col.prop(settings, "head_radius_mm")
+                col.prop(settings, "region_density")
+                if settings.region_density:
+                    for key in ("density_front", "density_side", "density_back", "density_accent",
+                                "accent_threshold"):
+                        col.prop(settings, key)
+            col = box.column(align=True)
             col.prop(settings, "bundle_size")
             col.prop(settings, "sweep")
             col.prop(settings, "spread")

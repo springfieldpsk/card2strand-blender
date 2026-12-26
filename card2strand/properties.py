@@ -48,6 +48,21 @@ class Card2StrandSettings(bpy.types.PropertyGroup):
     )
     flow_attribute: StringProperty(name="Flow Attribute", default="strand_u")
     reverse_flow: BoolProperty(name="Reverse Roots / Tips", default=False)
+    smart_filter: BoolProperty(name="Smart Card Filter", default=True,
+        description="Reject low, inward and fragment islands only when a full head is detected")
+    head_radius_mm: FloatProperty(name="Head Radius (mm, 0 = Auto)", min=0., max=2000., default=0.,
+        description="Approximate transverse skull radius, measured from Head Center")
+    low_root_cut: FloatProperty(name="Minimum Top / Radius", default=.12, min=-2., max=1.,
+        description="Skip islands with their highest point below this fraction of head radius")
+    region_density: BoolProperty(name="Regional Density", default=True)
+    density_back: FloatProperty(name="Back & Tail", min=0, max=100, default=63)
+    density_front: FloatProperty(name="Bangs", min=0, max=100, default=22)
+    density_side: FloatProperty(name="Side Locks", min=0, max=100, default=14)
+    density_accent: FloatProperty(name="Accent Reserve", min=0, max=100, default=1,
+        description="Reserve paths for uncommon texture hues in addition to normal regional coverage")
+    accent_threshold: FloatProperty(name="Color Distance", min=.02, max=1, default=.13,
+        description="Normalized RGB distance from median chromaticity, higher is more selective")
+    show_regions_panel: BoolProperty(name="Density & Crown", default=True)
     bundle_size: IntProperty(name="Strands per Lock", default=86, min=2, max=1024)
     sweep: FloatProperty(name="Sweep", translation_context="Card2Strand", min=0, max=3, default=1.38)
     spread: FloatProperty(name="Spread", translation_context="Card2Strand", min=0, max=3, default=.76)

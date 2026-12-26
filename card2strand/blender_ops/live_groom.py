@@ -9,7 +9,7 @@ import numpy as np
 
 from ..core.color_sampling import bilinear_sample_image
 from ..core.fringe_layers import FringeLayers, layer_fringe
-from ..core.isoline import trace_isolines
+from ..core.regions import REGIONS, trace_regions
 from ..core.strand_volume import StrandVolume, project_volume, volume_offsets
 from .curves_builder import create_hair_curves_object, remove_output
 from .surface_follow import attach_surface_follow
@@ -139,18 +139,22 @@ def _bind(obj, source, trace, locks, layers, fuzz, settings):
     data = obj.data
     for name in ("edge_a", "edge_b", "face_c", "edge_t", "face_t"):
         _write(data, name, trace[name])
-    _write(data, "bundle_id", locks.bundle_id, "CURVE")
-    _write(data, "fringe_layer", layers, "CURVE")
-    _write(data, "fuzz", fuzz)
+    n = len(locks.bundle_id)
+    count = len(trace["positions"]) - n
+    _write(data, "hair_region", trace["regions"], "CURVE")
+    _write(data, "bundle_id", np.pad(locks.bundle_id, (0, count), constant_values=-1), "CURVE")
+    _write(data, "fringe_layer", np.pad(layers, (0, count), constant_values=-1), "CURVE")
+    _write(data, "fuzz", np.pad(fuzz, ((0, count), (0, 0))))
     if "strand_colors" not in trace:
-        _write(data, "hair_tone", locks.tone)
+        _write(data, "hair_tone", trace["tone"])
     for name in ("lift", "drift", "ext"):
         _write(data, name, np.zeros_like(trace["edge_t"]))
     axes = attach_surface_follow(obj, source)
     base = _evaluated(obj)
     if np.max(np.abs(base[:, 0] - trace["positions"][:, 0])) > 5.e-6:
         raise ValueError("Surface Follow source differs from traced cards. Check modifiers and transforms.")
-    shift = project_volume(locks.offset, *axes, maximum=settings.max_shift_mm * .001)
+    shift = np.zeros_like(base)
+    shift[:n] = project_volume(locks.offset, *(ax[:n] for ax in axes), maximum=settings.max_shift_mm * .001)
     del axes
     # Limit only the offending locks, using the smoothed geometry Blender will render.
     for attempt in range(6):
@@ -169,33 +173,54 @@ def _bind(obj, source, trace, locks, layers, fuzz, settings):
     data.attributes["position"].data.foreach_set("vector", actual.ravel())
     data.update_tag()
     obj["c2s_steps"] = settings.points_per_strand
+    obj["c2s_main"] = n
+    obj["c2s_crown"] = count
     obj["c2s_topology"] = _topology(source.evaluated_get(bpy.context.evaluated_depsgraph_get()).data)
     return audit_live(obj)
 
 
-def generate_live(source, cards, center, texture, settings, collection, name):
+def generate_live(source, layout, center, rotation, texture, settings, collection, name):
     start = time.perf_counter()
     check_source(source)
-    trace = trace_isolines(
-        cards, center, count=settings.n_strands, steps=settings.points_per_strand, seed=settings.seed,
-        min_length=settings.min_lock_length_mm * .001,
-        axis=settings.flow_axis if settings.flow_axis != "FIELD" else "AUTO", reverse=settings.reverse_flow)
-    locks, layers, radii, fuzz = _style(trace["positions"] - center, settings)
+    weights = None
+    if settings.region_density:
+        weights = (settings.density_back, settings.density_front,
+                   settings.density_side, settings.density_accent)
+    trace = trace_regions(
+        layout, texture, count=settings.n_strands, steps=settings.points_per_strand,
+        seed=settings.seed, min_length=settings.min_lock_length_mm * .001,
+        axis=settings.flow_axis if settings.flow_axis != "FIELD" else "AUTO",
+        weights=weights, reverse=settings.reverse_flow, threshold=settings.accent_threshold,
+        smart=settings.smart_filter)
+    points = trace["positions"]
+    locks, layers, radii, fuzz = _style(points, settings)
+    if layout.full_head and settings.region_density:
+        # Compensate for density in fine fringe and temple regions.
+        radii *= np.take([.91, .54, .77, .78], trace["regions"])[:, None]
     trace["strand_radii"] = radii
     trace["is_flyaway"] = locks.wisps
+    trace["tone"] = locks.tone
     if texture is not None and "strand_uvs" in trace:
         trace["strand_colors"] = bilinear_sample_image(texture, trace["strand_uvs"]) * locks.tone[..., None]
+    n_cards = len(np.unique(trace["card_ids"]))
+    trace["positions"] = (trace["positions"] @ rotation.T + center).astype("f")
+    locks.offset[:] = locks.offset @ rotation.T
     obj = create_hair_curves_object(name, trace, collection=collection, replace_existing=False)
     try:
         audit = _bind(obj, source, trace, locks, layers, fuzz, settings)
-        axes = ", ".join(f"{key} {value}" for key, value in trace["axes"].items())
+        counts = np.bincount(trace["regions"], minlength=len(REGIONS))
+        obj["c2s_region_counts"] = counts.tolist()
+        obj["c2s_radius_mm"] = 1000 * layout.radius
+        obj["c2s_filtered_cards"] = len(layout.excluded)
+        distribution = " ".join(f"{key} {n}" for key, n in zip(REGIONS, counts))
         summary = (f"Next Gen {settings.n_strands:,} × {settings.points_per_strand} | "
-                   f"{len(np.unique(trace['card_ids']))}/{len(cards)} cards | "
-                   f"{axes} | "
+                   f"{n_cards}/{len(layout.main)} cards | {distribution} | "
                    f"{int(locks.bundle_id.max())+1} locks | {int(locks.wisps.sum())} wisps | "
                    f"{int((layers >= 0).sum())} fringe | "
                    f"{'UV color' if 'strand_colors' in trace else 'Fallback color'} | "
                    f"{audit} | {time.perf_counter()-start:.2f}s")
+        if trace.get("skipped"):
+            summary += " | No open paths: " + ", ".join(trace["skipped"])
         return obj, summary
     except Exception:
         remove_output(obj)
