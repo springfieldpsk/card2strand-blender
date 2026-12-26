@@ -62,6 +62,12 @@ class Card2StrandSettings(bpy.types.PropertyGroup):
         description="Reserve paths for uncommon texture hues in addition to normal regional coverage")
     accent_threshold: FloatProperty(name="Color Distance", min=.02, max=1, default=.13,
         description="Normalized RGB distance from median chromaticity, higher is more selective")
+    generate_crown: BoolProperty(name="Generate Crown", default=True,
+        description="Fit a separate combed crown when upper scalp coverage is detected")
+    crown_ratio: FloatProperty(name="Extra Crown / Main", min=.01, max=1., default=.21, subtype="FACTOR")
+    crown_part: FloatProperty(name="Parting Bias", min=-.65, max=.65, default=0.)
+    crown_loft: FloatProperty(name="Crown Loft (mm)", min=-30., max=30., default=0.)
+    crown_guard: FloatProperty(name="Suppress Top Wisps", min=0., max=1., default=.95, subtype="FACTOR")
     show_regions_panel: BoolProperty(name="Density & Crown", default=True)
     bundle_size: IntProperty(name="Strands per Lock", default=86, min=2, max=1024)
     sweep: FloatProperty(name="Sweep", translation_context="Card2Strand", min=0, max=3, default=1.38)

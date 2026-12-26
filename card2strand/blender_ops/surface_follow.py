@@ -5,6 +5,37 @@ import bpy
 import numpy as np
 
 
+def _crown_position(node, attr, link, anchors, ordinary):
+    """Mirror core.crown.frame on evaluated source vertices, without handlers."""
+    def vec(operation, a, b, x, y):
+        v = node("ShaderNodeVectorMath", x, y)
+        v.operation = operation
+        link(a, v.inputs[0])
+        if b is not None:
+            link(b, v.inputs["Scale"] if operation == "SCALE" else v.inputs[1])
+        return v.outputs["Vector"]
+
+    a, b, c = anchors
+    ab = vec("SUBTRACT", b, a, -2100, 1600)
+    ac = vec("SUBTRACT", c, a, -2100, 1350)
+    normal = vec("CROSS_PRODUCT", ab, ac, -1870, 1300)
+    xt = vec("NORMALIZE", ab, None, -1630, 1600)
+    zt = vec("NORMALIZE", normal, None, -1630, 1300)
+    yt = vec("CROSS_PRODUCT", zt, xt, -1400, 1500)
+    local = node("ShaderNodeSeparateXYZ", -1430, 1020)
+    link(attr("crown_coord", -1670, 1020, "FLOAT_VECTOR"), local.inputs[0])
+    pos = a
+    for j, axis in enumerate((xt, yt, zt)):
+        component = vec("SCALE", axis, local.outputs[j], -1180, 1660 - 240*j)
+        pos = vec("ADD", pos, component, -950 + 205*j, 1660 - 115*j)
+    select = node("GeometryNodeSwitch", -100, 960)
+    select.input_type = "VECTOR"
+    link(attr("is_crown", -330, 1010, "BOOLEAN"), select.inputs["Switch"])
+    link(ordinary, select.inputs["False"])
+    link(pos, select.inputs["True"])
+    return select.outputs[0]
+
+
 def attach_surface_follow(curves_obj, cards_obj):
     """Build a library-overridable modifier and return its live offsets basis."""
     ng = bpy.data.node_groups.new(f"{curves_obj.name} • Surface Follow", "GeometryNodeTree")
@@ -38,6 +69,7 @@ def attach_surface_follow(curves_obj, cards_obj):
     # Stage 1: Sample Position and Normal on the deformed subdivided card surface
     pos_blend = None
     nrm_blend = None
+    anchors = []
     for row, key in enumerate(("Position", "Normal")):
         y = 280.0 - row * 760.0
         field = node("GeometryNodeInput" + key, -1140, y - 100)
@@ -55,12 +87,16 @@ def attach_surface_follow(curves_obj, cards_obj):
             link(source.outputs["Geometry"], sample.inputs["Geometry"])
             link(field.outputs[0], sample.inputs["Value"])
             link(attr(name, -870, y - 245 * j, "INT"), sample.inputs["Index"])
+            if row == 0:
+                anchors.append(sample.outputs["Value"])
             link(sample.outputs["Value"], blend.inputs[4 + j] if j < 2 else face.inputs[5])
         if row == 0:
             pos_blend = face.outputs[1]
         else:
             nrm_blend = face.outputs[1]
 
+    if "crown_coord" in curves_obj.data.attributes:
+        pos_blend = _crown_position(node, attr, link, anchors, pos_blend)
     set_base = node("GeometryNodeSetPosition", 100, 360)
     link(gin.outputs["Geometry"], set_base.inputs["Geometry"])
     link(pos_blend, set_base.inputs["Position"])

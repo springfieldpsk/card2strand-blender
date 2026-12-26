@@ -90,6 +90,10 @@ class CARD2STRAND_PT_main(bpy.types.Panel):
                     for key in ("density_front", "density_side", "density_back", "density_accent",
                                 "accent_threshold"):
                         col.prop(settings, key)
+                col.prop(settings, "generate_crown")
+                if settings.generate_crown:
+                    for key in ("crown_ratio", "crown_part", "crown_loft", "crown_guard"):
+                        col.prop(settings, key)
             col = box.column(align=True)
             col.prop(settings, "bundle_size")
             col.prop(settings, "sweep")

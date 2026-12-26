@@ -105,7 +105,7 @@ def _extract_and_classify(context: bpy.types.Context, settings):
             card.vertices = (card.vertices - head_center) @ rotation
         layout = head_layout(cards, radius=settings.head_radius_mm * .001,
                              smart=settings.smart_filter, clean_shells=settings.deduplicate_inner_shells,
-                             low_cut=settings.low_root_cut, partition_cap=False)
+                             low_cut=settings.low_root_cut, partition_cap=settings.generate_crown)
     return source_obj, cards, topo_report, scalp_data, collider_data, head_center, layout, rotation
 
 

@@ -9,7 +9,8 @@ import numpy as np
 
 from ..core.color_sampling import bilinear_sample_image
 from ..core.fringe_layers import FringeLayers, layer_fringe
-from ..core.regions import REGIONS, trace_regions
+from ..core.crown import comb_dome, frame
+from ..core.regions import CROWN, REGIONS, trace_regions
 from ..core.strand_volume import StrandVolume, project_volume, volume_offsets
 from .curves_builder import create_hair_curves_object, remove_output
 from .surface_follow import attach_surface_follow
@@ -93,6 +94,12 @@ def audit_live(obj):
     a, b, c = (vertices[_read(data, key)[roots]] for key in ("edge_a", "edge_b", "face_c"))
     edge = a + _read(data, "edge_t")[roots, None] * (b - a)
     expected = edge + _read(data, "face_t")[roots, None] * (c - edge)
+    if "crown_coord" in data.attributes:
+        crown = _read(data, "hair_region") == CROWN
+        anchor = np.flatnonzero(crown)[0]
+        basis = frame([a[anchor], b[anchor], c[anchor]])
+        coord = _read(data, "crown_coord", 3)[roots[crown]]
+        expected[crown] = a[anchor] + coord @ basis
     points = _evaluated(obj)
     if points.shape[:2] != (len(roots), obj["c2s_steps"]):
         raise ValueError("Evaluated curves no longer match bind topology.")
@@ -145,6 +152,11 @@ def _bind(obj, source, trace, locks, layers, fuzz, settings):
     _write(data, "bundle_id", np.pad(locks.bundle_id, (0, count), constant_values=-1), "CURVE")
     _write(data, "fringe_layer", np.pad(layers, (0, count), constant_values=-1), "CURVE")
     _write(data, "fuzz", np.pad(fuzz, ((0, count), (0, 0))))
+    if count:
+        crown = data.attributes.new("is_crown", "BOOLEAN", "CURVE")
+        crown.data.foreach_set("value", trace["regions"] == CROWN)
+        local = data.attributes.new("crown_coord", "FLOAT_VECTOR", "POINT")
+        local.data.foreach_set("vector", trace["crown_coord"].ravel())
     if "strand_colors" not in trace:
         _write(data, "hair_tone", trace["tone"])
     for name in ("lift", "drift", "ext"):
@@ -179,6 +191,33 @@ def _bind(obj, source, trace, locks, layers, fuzz, settings):
     return audit_live(obj)
 
 
+def _append_crown(trace, layout, settings):
+    count = max(1, round(settings.n_strands * settings.crown_ratio))
+    steps = settings.points_per_strand
+    crown = comb_dome(layout, count=count, steps=steps, seed=settings.seed + 17,
+                      parting=settings.crown_part, loft=.001*settings.crown_loft/layout.radius)
+    trace["crown_coord"] = np.pad(crown["local"].astype("f"),
+                                  ((settings.n_strands, 0), (0, 0), (0, 0)))
+    for key, index in zip(("edge_a", "edge_b", "face_c"), crown["ids"]):
+        trace[key] = np.pad(trace[key], ((0, count), (0, 0)), constant_values=index)
+    for key in ("edge_t", "face_t"):
+        trace[key] = np.pad(trace[key], ((0, count), (0, 0)))
+    trace["regions"] = np.pad(trace["regions"], (0, count), constant_values=CROWN)
+    trace["is_flyaway"] = np.pad(trace["is_flyaway"], (0, count))
+    trace["card_ids"] = np.pad(trace["card_ids"], (0, count), constant_values=-1)
+    if "strand_uvs" in trace:
+        trace["strand_uvs"] = np.pad(trace["strand_uvs"], ((0, count), (0, 0), (0, 0)),
+                                     constant_values=-1)
+    if "strand_colors" in trace:
+        # A continuous root colour avoids dragging atlas seams across the dome.
+        root = np.median(trace["strand_colors"][:, :5], axis=(0, 1))
+        trace["strand_colors"] = np.concatenate([trace["strand_colors"], root*crown["tone"][..., None]])
+    trace["positions"] = np.concatenate([trace["positions"], crown["positions"]])
+    trace["tone"] = np.concatenate([trace["tone"], crown["tone"]])
+    trace["strand_radii"] = np.concatenate([trace["strand_radii"],
+                                            .00044 * settings.root_radius_mm * crown["width"]])
+
+
 def generate_live(source, layout, center, rotation, texture, settings, collection, name):
     start = time.perf_counter()
     check_source(source)
@@ -197,12 +236,21 @@ def generate_live(source, layout, center, rotation, texture, settings, collectio
     if layout.full_head and settings.region_density:
         # Compensate for density in fine fringe and temple regions.
         radii *= np.take([.91, .54, .77, .78], trace["regions"])[:, None]
+    if layout.full_head and settings.generate_crown:
+        q = points / layout.radius
+        up = np.clip((q[:, :, 2] - .56) / .54, 0., 1.)
+        near = np.clip((1.48 - np.linalg.norm(q[:, :, :2], axis=2)) / .40, 0., 1.)
+        damp = settings.crown_guard * up * up * (3-2*up) * near
+        locks.offset[:] *= (1-damp[..., None])
+        fuzz *= 1-damp
     trace["strand_radii"] = radii
     trace["is_flyaway"] = locks.wisps
     trace["tone"] = locks.tone
     if texture is not None and "strand_uvs" in trace:
         trace["strand_colors"] = bilinear_sample_image(texture, trace["strand_uvs"]) * locks.tone[..., None]
     n_cards = len(np.unique(trace["card_ids"]))
+    if layout.full_head and settings.generate_crown:
+        _append_crown(trace, layout, settings)
     trace["positions"] = (trace["positions"] @ rotation.T + center).astype("f")
     locks.offset[:] = locks.offset @ rotation.T
     obj = create_hair_curves_object(name, trace, collection=collection, replace_existing=False)
