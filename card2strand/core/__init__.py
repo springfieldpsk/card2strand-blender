@@ -1,6 +1,7 @@
 """Core pure-NumPy Card-to-Strand algorithms (zero third-party dependencies)."""
 from .fringe_layers import FringeLayers, layer_fringe
 from .crown import comb_dome
+from .regions import allocate, head_layout, trace_regions
 from .isoline import trace_isolines
 from .strand_volume import StrandVolume, project_volume, volume_offsets
 from .color_sampling import (
@@ -34,7 +35,10 @@ __all__ = [
     "TriangleMeshQuery",
     "bilinear_sample_image",
     "classify_hair_islands",
+    "allocate",
     "comb_dome",
+    "head_layout",
+    "trace_regions",
     "compute_angle_weighted_normals",
     "compute_smooth_curl_noise",
     "connected_components_from_faces",

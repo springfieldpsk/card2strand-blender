@@ -11,6 +11,10 @@ from collections import Counter, defaultdict
 import numpy as np
 
 
+class NoOpenPaths(ValueError):
+    """No usable paths in a region. Its density can be redistributed."""
+
+
 def _field(card, axis):
     if card.flow is not None:
         return card.flow, "Attribute"
@@ -108,19 +112,25 @@ def _resample(paths, heights, field, vertices, center, steps, min_length, revers
     return valid, points[valid], a, b, c, edge_t, wc
 
 
-def trace_isolines(cards, center, *, count, steps, seed, min_length, axis="AUTO", reverse=False):
+def trace_isolines(cards, center, *, count, steps, seed, min_length, axis="AUTO", reverse=False,
+                   face_weights=None, guard_radius=0., root_floor=-.05):
     """Return exact evaluated vertex indices, UVs and point positions in metres."""
     if count < 1 or steps < 6 or not cards:
         raise ValueError("Next Gen requires hair cards and at least 6 points per strand.")
     rng = np.random.default_rng(seed)
-    fields, faces, points, indices, uvs, islands = [], [], [], [], [], []
+    fields, faces, points, indices, uvs, islands, sampling = [], [], [], [], [], [], []
     axes = Counter()
     offset = 0
+    face_offset = 0
     for card in cards:
+        start = face_offset
+        face_offset += len(card.faces)
         field, mode = _field(card, axis)
         if not np.isfinite(field).all() or np.ptp(field) < 1e-8:
             continue
         axes[mode] += 1
+        if face_weights is not None:
+            sampling.append(face_weights[start:face_offset])
         fields.append(field)
         points.append(card.vertices)
         faces.append(card.faces + offset)
@@ -130,7 +140,7 @@ def trace_isolines(cards, center, *, count, steps, seed, min_length, axis="AUTO"
         islands.extend([card.island_id] * len(card.faces))
         offset += len(field)
     if not faces:
-        raise ValueError("No varying transverse coordinates. Check UV axis or the flow attribute.")
+        raise NoOpenPaths("No varying transverse coordinates. Check UV axis or the flow attribute.")
     vertices = np.vstack(points).astype(float)
     triangles = np.vstack(faces)
     field = np.concatenate(fields).astype(float)
@@ -139,11 +149,13 @@ def trace_isolines(cards, center, *, count, steps, seed, min_length, axis="AUTO"
     islands = np.array(islands, np.int32)
     p, q, r = vertices[triangles].transpose(1, 0, 2)
     area = np.linalg.norm(np.cross(q - p, r - p), axis=1)
+    if sampling:
+        area *= np.concatenate(sampling)
     lower = field[triangles].min(1)
     upper = field[triangles].max(1)
     area[upper - lower < 1e-9] = 0.
     if not np.isfinite(area).all() or area.sum() <= 0.:
-        raise ValueError("No traceable triangles. Check the card geometry and UV map.")
+        raise NoOpenPaths("No traceable triangles. Check the card geometry and UV map.")
     probability = area / area.sum()
     across = defaultdict(list)
     faces = triangles.tolist()
@@ -181,6 +193,14 @@ def trace_isolines(cards, center, *, count, steps, seed, min_length, axis="AUTO"
             continue
         valid, pos, a, b, c, s, t = _resample(
             paths, heights, field, vertices, center, steps, min_length, reverse)
+        if guard_radius and len(pos):
+            # Reject paths clipped at a UV side edge, and transverse traces
+            # starting far down the shaft. Preserve the full range of bangs.
+            delta = pos[:, 0] - pos[:, -1]
+            keep = ((np.linalg.norm(delta, axis=1) >= .38 * guard_radius)
+                    & (pos[:, :, 2].max(1) >= root_floor * guard_radius))
+            valid[valid] = keep
+            pos, a, b, c, s, t = (value[keep] for value in (pos, a, b, c, s, t))
         if not len(pos):
             if not found and attempts >= 4096:
                 break
@@ -197,7 +217,7 @@ def trace_isolines(cards, center, *, count, steps, seed, min_length, axis="AUTO"
         found += len(pos)
 
     if found < count:
-        raise ValueError(f"Traced {found}/{count} open strands. Check flow direction, lower Min Lock "
+        raise NoOpenPaths(f"Traced {found}/{count} open strands. Check flow direction, lower Min Lock "
                          "Length or switch to Classic for closed/irregular cards.")
     result = {name: np.concatenate(parts)[:count] for name, parts in chunks.items()}
     result["axes"] = dict(axes)
