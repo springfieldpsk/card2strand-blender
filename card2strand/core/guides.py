@@ -1,0 +1,164 @@
+"""Root-locked combing and one-sided clearance constraints, in head space."""
+import numpy as np
+
+
+def _unit(a):
+    return a / np.maximum(np.linalg.norm(a, axis=-1, keepdims=True), 1.e-10)
+
+
+def resample(path, steps):
+    distance = np.r_[0., np.cumsum(np.linalg.norm(np.diff(path, axis=0), axis=1))]
+    if distance[-1] < 1.e-7:
+        raise ValueError("Guide has no length.")
+    t = np.linspace(0., distance[-1], steps)
+    return np.column_stack([np.interp(t, distance, a) for a in path.T])
+
+
+def mean_guides(points, bundles):
+    """One path per lock, smoothing interior points only."""
+    _, index, count = np.unique(bundles, return_inverse=True, return_counts=True)
+    index = index.ravel()
+    guides = np.zeros((len(count), *points.shape[1:]), float)
+    np.add.at(guides, index, points)
+    guides /= count[:, None, None]
+    guides[:, 1:-1] = (guides[:, :-2] + 2*guides[:, 1:-1] + guides[:, 2:]) * .25
+    return guides, index, count
+
+
+def _match(points, guides, radius):
+    # A tip edit must not change which lock is attached. Use the root and
+    # initial heading only. Limit memory even for dense user-drawn curves.
+    indices = np.empty(len(points), np.int32)
+    weights = np.empty(len(points), np.float32)
+    k = max(1, points.shape[1] // 6)
+    batch = max(1, 250000 // len(guides))
+    for start in range(0, len(points), batch):
+        sl = slice(start, start+batch)
+        error = sum(w * np.sum((points[sl, None, j] - guides[None, :, j])**2, axis=2)
+                    for j, w in ((0, .75), (k, .25)))
+        indices[sl] = error.argmin(1)
+        weights[sl] = np.maximum(0., 1 - error.min(1) / radius**2)**2
+    return indices, weights
+
+
+def comb(points, bundles, strength, guides=None, radius=.035):
+    """Blend unit tangents, then integrate each strand's own segment lengths."""
+    if not strength:
+        return points.copy()
+    if guides is None:
+        guides, index, _ = mean_guides(points, bundles)
+        # Avoid pulling a diverging parting into the bundle on the opposite side.
+        deviation = np.linalg.norm(points-guides[index], axis=2).max(1)
+        length = np.linalg.norm(np.diff(points, axis=1), axis=2).sum(1)
+        weights = 1 / (1 + (deviation / np.maximum(.10*length, 1.e-7))**2)
+    else:
+        if not len(guides) or radius <= 0:
+            raise ValueError("Provide non-empty open guides and a positive influence radius.")
+        guides = np.array([resample(path, points.shape[1]) for path in guides])
+        index, weights = _match(points, guides, radius)
+    delta = np.diff(points, axis=1)
+    tangent = _unit(delta)
+    target = _unit(np.diff(guides, axis=1))[index]
+    agree = np.sum(tangent * target, axis=2)
+    ramp = np.minimum(1., np.arange(1, points.shape[1]) / (points.shape[1]*.2))
+    amount = (strength * weights[:, None] * ramp * np.clip(agree + .25, 0., 1.))[..., None]
+    direction = _unit(tangent + amount * (target - tangent))
+    result = points.copy()
+    result[:, 1:] = points[:, :1] + np.cumsum(direction * np.linalg.norm(delta, axis=2, keepdims=True), axis=1)
+    result[weights == 0] = points[weights == 0]
+    return result
+
+
+def detour(points, surface, sign, gap, radius, ceiling):
+    """Try lateral corridors when a raised panel would push tips far forward.
+    Use a soft minimum so neighbouring strands can fan out continuously.
+    """
+    x, z = points[..., 0], points[..., 2]
+    cost = np.maximum(0., surface(points)+gap-sign*points[..., 1]).max(1)
+    move = (cost > .10*radius) & (np.abs(x[:, -1]) > .12*radius)
+    if not move.any():
+        return points
+    paths = points[move].copy()
+    side = np.sign(x[move, -1:])
+    t = np.clip((ceiling-z[move]) / radius, 0., 1.)
+    ramp = side*t*t*(3-2*t)
+    ramp[:, 0] = 0.
+    options = np.linspace(0., .72*radius, 13)
+    scores = []
+    for d in options:
+        paths[..., 0] = x[move] + d*ramp
+        deficit = np.maximum(0., surface(paths)+gap-sign*paths[..., 1])
+        scores.append(deficit.max(1)**2 + .40*d*d)
+    scores = np.array(scores)
+    weights = np.exp((scores.min(0)-scores)/(.095*radius)**2)
+    distance = np.average(np.broadcast_to(options[:, None], scores.shape), axis=0, weights=weights)
+    gain = np.clip((cost[move]/radius-.10)/.22, 0., 1.)
+    result = points.copy()
+    result[move, :, 0] += ramp*(distance*gain)[:, None]
+    return result
+
+
+def restore_length(points, solved):
+    """Trim excess arc length after a detour while retaining the bind root."""
+    length = np.linalg.norm(np.diff(points, axis=1), axis=2).sum(1)
+    arc = np.linalg.norm(np.diff(solved, axis=1), axis=2).cumsum(1)
+    stretched = arc[:, -1] > length*1.015
+    for i in np.flatnonzero(stretched):
+        t = np.linspace(0., length[i], points.shape[1])
+        knots = np.r_[0., arc[i]]
+        for axis in range(3):
+            solved[i, :, axis] = np.interp(t, knots, solved[i, :, axis])
+    return solved
+
+
+def clear_surface(points, radii, surface, sign, gap, radius):
+    """Solve front or back clearance along local Y. Constrain the interior
+    of segments as well as knots, spreading the displacement along the lock.
+    """
+    needed = np.zeros(points.shape[:2], np.float32)
+    for f in (0., .25, .5, .75):
+        if f:
+            q = points[:, :-1]*(1-f) + points[:, 1:]*f
+            width = radii[:, :-1]*(1-f) + radii[:, 1:]*f
+        else:
+            q, width = points, radii
+        deficit = surface(q) + gap + width - sign*q[..., 1]
+        if f:
+            np.maximum(needed[:, :-1], deficit, out=needed[:, :-1])
+            np.maximum(needed[:, 1:], deficit, out=needed[:, 1:])
+        else:
+            np.maximum(needed, deficit, out=needed)
+    hit = needed.max(1) > 0
+    if not hit.any():
+        return points
+    p = points[hit]
+    lower = np.minimum(needed[hit], radius * .85)
+    lower[:, 0] = 0.
+    u = lower.copy()
+    # Projected relaxation for a taut offset profile, free at the tip.
+    for _ in range(min(96, 2*points.shape[1])):
+        u[:, 1:-1] = np.maximum(lower[:, 1:-1], .5*(u[:, :-2]+u[:, 2:]))
+        u[:, -1] = np.maximum(lower[:, -1], u[:, -2]*.99)
+    arc = np.cumsum(np.linalg.norm(np.diff(p, axis=1), axis=2), axis=1)
+    u[:, 1:] *= np.minimum(1., arc / (.28*radius))**2
+    result = points.copy()
+    result[hit, :, 1] += sign*u
+    return result
+
+
+def limit_bends(base, target):
+    """Back off individual corrections that create kinks or collapsed steps."""
+    result = target.copy()
+    old = np.linalg.norm(np.diff(base, axis=1), axis=2)
+    rows = np.arange(len(base))
+    for _ in range(6):
+        seg = np.diff(result[rows], axis=1)
+        tangent = _unit(seg)
+        dot = np.sum(tangent[:, 1:] * tangent[:, :-1], axis=2)
+        bad = (dot.min(1) < .22) | (np.linalg.norm(seg, axis=2) < .45*old[rows]).any(1)
+        rows = rows[bad]
+        if not len(rows):
+            return result
+        result[rows] = .5*(base[rows] + result[rows])
+    result[rows] = base[rows]
+    return result
