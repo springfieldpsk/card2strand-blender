@@ -10,6 +10,9 @@ import numpy as np
 from ..core.color_sampling import bilinear_sample_image
 from ..core.fringe_layers import FringeLayers, layer_fringe
 from ..core.crown import comb_dome, frame
+from ..core.guides import comb, limit_bends
+from .clearance import avoid, colliders
+from .guide_curves import read_guides
 from ..core.regions import CROWN, REGIONS, trace_regions
 from ..core.strand_volume import StrandVolume, project_volume, volume_offsets
 from .curves_builder import create_hair_curves_object, remove_output
@@ -142,7 +145,33 @@ def _style(points, settings):
     return locks, layers, radii, fuzz
 
 
-def _bind(obj, source, trace, locks, layers, fuzz, settings):
+def _groom(obj, points, axes, trace, locks, settings, center, rotation, radius, obstacles):
+    n = len(locks.bundle_id)
+    base = (points[:n]-center) @ rotation
+    guides = None
+    if settings.guide_mode == "CURVE":
+        guides = read_guides(settings.guide_object, center, rotation)
+    strength = settings.guide_strength if settings.guide_mode != "OFF" else 0.
+    guided = comb(base, locks.bundle_id, strength, guides, .001*settings.guide_radius_mm)
+    clear = avoid(guided, trace["strand_radii"][:n], radius, .001*settings.collider_clearance_mm,
+                  *obstacles, radius*settings.collision_ceiling)
+    solved = limit_bends(base, clear)
+    obj["c2s_guided"] = int((np.linalg.norm(guided-base, axis=2).max(1) > .00001).sum())
+    obj["c2s_avoided"] = int((np.linalg.norm(clear-guided, axis=2).max(1) > .00001).sum())
+    delta = (solved-base) @ rotation.T
+    side, tangent = axes[1][:n], axes[2][:n]
+    local = np.zeros_like(points)
+    for i, axis in enumerate((np.cross(tangent, side), side, tangent)):
+        local[:n, :, i] = np.einsum("ijk,ijk->ij", delta, axis)
+    # Avoid partial offsets and kinks on degenerate surface frames.
+    reliable = np.minimum(np.linalg.norm(side, axis=2), np.linalg.norm(tangent, axis=2))
+    local[np.flatnonzero(reliable.min(1) < .99)] = 0.
+    obj.data.attributes["groom_delta"].data.foreach_set("vector", local.ravel())
+    obj.data.update_tag()
+    return _evaluated(obj)
+
+
+def _bind(obj, source, trace, locks, layers, fuzz, settings, center, rotation, radius, obstacles):
     data = obj.data
     for name in ("edge_a", "edge_b", "face_c", "edge_t", "face_t"):
         _write(data, name, trace[name])
@@ -161,13 +190,15 @@ def _bind(obj, source, trace, locks, layers, fuzz, settings):
         _write(data, "hair_tone", trace["tone"])
     for name in ("lift", "drift", "ext"):
         _write(data, name, np.zeros_like(trace["edge_t"]))
+    groom = settings.guide_mode != "OFF" or any(obstacles)
+    if groom:
+        data.attributes.new("groom_delta", "FLOAT_VECTOR", "POINT")
     axes = attach_surface_follow(obj, source)
     base = _evaluated(obj)
     if np.max(np.abs(base[:, 0] - trace["positions"][:, 0])) > 5.e-6:
         raise ValueError("Surface Follow source differs from traced cards. Check modifiers and transforms.")
     shift = np.zeros_like(base)
     shift[:n] = project_volume(locks.offset, *(ax[:n] for ax in axes), maximum=settings.max_shift_mm * .001)
-    del axes
     # Limit only the offending locks, using the smoothed geometry Blender will render.
     for attempt in range(6):
         for i, name in enumerate(("lift", "drift", "ext")):
@@ -179,6 +210,8 @@ def _bind(obj, source, trace, locks, layers, fuzz, settings):
         if not bad.any():
             break
         shift[bad] *= .5 if attempt < 4 else 0.
+    if groom:
+        actual = _groom(obj, actual, axes, trace, locks, settings, center, rotation, radius, obstacles)
     if not np.array_equal(actual[:, 0], base[:, 0]):
         raise ValueError("Volume displaced the root anchors.")
     # A useful rest preview remains even if the modifier is disabled.
@@ -221,6 +254,11 @@ def _append_crown(trace, layout, settings):
 def generate_live(source, layout, center, rotation, texture, settings, collection, name):
     start = time.perf_counter()
     check_source(source)
+    obstacles = colliders(settings, source, center, rotation)
+    skull = layout.radius if layout.full_head and settings.smart_filter else 0.
+    root_filter = None
+    if obstacles[0]:
+        root_filter = lambda paths: obstacles[0].open_roots(paths, skull)
     weights = None
     if settings.region_density:
         weights = (settings.density_back, settings.density_front,
@@ -230,7 +268,7 @@ def generate_live(source, layout, center, rotation, texture, settings, collectio
         seed=settings.seed, min_length=settings.min_lock_length_mm * .001,
         axis=settings.flow_axis if settings.flow_axis != "FIELD" else "AUTO",
         weights=weights, reverse=settings.reverse_flow, threshold=settings.accent_threshold,
-        smart=settings.smart_filter)
+        smart=settings.smart_filter, root_filter=root_filter)
     points = trace["positions"]
     locks, layers, radii, fuzz = _style(points, settings)
     if layout.full_head and settings.region_density:
@@ -255,7 +293,7 @@ def generate_live(source, layout, center, rotation, texture, settings, collectio
     locks.offset[:] = locks.offset @ rotation.T
     obj = create_hair_curves_object(name, trace, collection=collection, replace_existing=False)
     try:
-        audit = _bind(obj, source, trace, locks, layers, fuzz, settings)
+        audit = _bind(obj, source, trace, locks, layers, fuzz, settings, center, rotation, layout.radius, obstacles)
         counts = np.bincount(trace["regions"], minlength=len(REGIONS))
         obj["c2s_region_counts"] = counts.tolist()
         obj["c2s_radius_mm"] = 1000 * layout.radius
@@ -265,6 +303,7 @@ def generate_live(source, layout, center, rotation, texture, settings, collectio
                    f"{n_cards}/{len(layout.main)} cards | {distribution} | "
                    f"{int(locks.bundle_id.max())+1} locks | {int(locks.wisps.sum())} wisps | "
                    f"{int((layers >= 0).sum())} fringe | "
+                   f"{obj.get('c2s_guided', 0)} guided | {obj.get('c2s_avoided', 0)} adjusted | "
                    f"{'UV color' if 'strand_colors' in trace else 'Fallback color'} | "
                    f"{audit} | {time.perf_counter()-start:.2f}s")
         if trace.get("skipped"):

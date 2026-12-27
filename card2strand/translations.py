@@ -1,6 +1,18 @@
 """Simplified Chinese labels for Blender's built-in UI translation system."""
 
 _LABELS = {
+    "Guides & Bind Clearance": "引导线与绑定避让",
+    "Guides": "引导方式",
+    "From Locks": "按发束自动生成",
+    "Curve Object": "曲线物体",
+    "Off": "关闭",
+    "Guide Strength": "引导强度",
+    "Guide Curves": "引导曲线",
+    "Influence (mm)": "影响半径 (mm)",
+    "Main / after segment 3 / crown": "主发全长 / 略过根部前三段 / 补发",
+    "Body / Clothing": "身体及衣物集合",
+    "Upper Z / Head Radius": "避让高度上限 / 头部半径",
+    "Bind pose only • regenerate after edits": "仅绑定姿态生效，修改后重新生成",
     "Auto Color": "自动发色校准",
     "Color Exposure (EV)": "发色曝光 (EV)",
     "Color Saturation": "发色饱和度",
@@ -89,6 +101,8 @@ _LABELS = {
     "Last Status": "上次操作结果",
 }
 _ACTIONS = {
+    "Create Editable Guides": "创建可编辑引导线",
+    "Check Intersections": "检查当前帧穿插",
     "Analyze Hair Cards": "分析发片",
     "Preview 5k": "预览 5 千",
     "Final 50k": "成品 5 万",

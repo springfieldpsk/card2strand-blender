@@ -158,10 +158,10 @@ def accent_masks(cards, texture, threshold):
 
 
 def trace_regions(layout, texture, *, count, steps, seed, min_length, weights,
-                  threshold=.13, axis="AUTO", reverse=False, smart=True):
+                  threshold=.13, axis="AUTO", reverse=False, smart=True, root_filter=None):
     """Draw open paths within regions, retaining the same source indices and UVs."""
     main = layout.main
-    options = dict(steps=steps, min_length=min_length, axis=axis, reverse=reverse)
+    options = dict(steps=steps, min_length=min_length, axis=axis, reverse=reverse, root_filter=root_filter)
     if weights is None:
         trace = trace_isolines(main, np.zeros(3), count=count, seed=seed, **options)
         trace["regions"] = np.array([layout.regions[i] for i in trace["card_ids"]], np.int32)

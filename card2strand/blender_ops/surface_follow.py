@@ -180,7 +180,37 @@ def attach_surface_follow(curves_obj, cards_obj):
     link(scale_t.outputs["Vector"], off2.inputs[1])
 
     set_off = node("GeometryNodeSetPosition", 1520, 320)
-    link(cap_n.outputs["Geometry"], set_off.inputs["Geometry"])
+    geometry = cap_n.outputs["Geometry"]
+    if "groom_delta" in curves_obj.data.attributes:
+        # Resolve in the same pre-blur frame as the measured bind axes. The
+        # stored vector is applied *after* blur so the safety gap survives it.
+        xyz = node("ShaderNodeSeparateXYZ", 370, 1040)
+        link(attr("groom_delta", 130, 1040, "FLOAT_VECTOR"), xyz.inputs[0])
+        cross = node("ShaderNodeVectorMath", 380, 1340)
+        cross.operation = "CROSS_PRODUCT"
+        link(t_unit.outputs[0], cross.inputs[0])
+        link(b_unit.outputs[0], cross.inputs[1])
+        delta = None
+        for i, axis in enumerate((cross, b_unit, t_unit)):
+            scale = node("ShaderNodeVectorMath", 630, 1380-240*i)
+            scale.operation = "SCALE"
+            link(axis.outputs[0], scale.inputs[0])
+            link(xyz.outputs[i], scale.inputs["Scale"])
+            if delta is None:
+                delta = scale.outputs[0]
+            else:
+                add = node("ShaderNodeVectorMath", 800+180*i, 1460-240*i)
+                add.operation = "ADD"
+                link(delta, add.inputs[0])
+                link(scale.outputs[0], add.inputs[1])
+                delta = add.outputs[0]
+        capture = node("GeometryNodeCaptureAttribute", 1310, 640)
+        capture.domain = "POINT"
+        capture.capture_items.new("VECTOR", name="GroomDelta")
+        link(geometry, capture.inputs["Geometry"])
+        link(delta, capture.inputs["GroomDelta"])
+        geometry = capture.outputs["Geometry"]
+    link(geometry, set_off.inputs["Geometry"])
     link(off2.outputs["Vector"], set_off.inputs["Offset"])
 
     # Gentle 2-pass curve polish for glass-smooth combed arcs
@@ -203,8 +233,14 @@ def attach_surface_follow(curves_obj, cards_obj):
     invert.operation = "NOT"
     link(ends.outputs[0], invert.inputs[0])
     link(invert.outputs[0], set_fin.inputs["Selection"])
-    output = node("NodeGroupOutput", 2140, 320).inputs[0]
-    link(set_fin.outputs["Geometry"], output)
+    final = set_fin.outputs["Geometry"]
+    if "groom_delta" in curves_obj.data.attributes:
+        groom = node("GeometryNodeSetPosition", 2100, 320)
+        link(final, groom.inputs["Geometry"])
+        link(capture.outputs["GroomDelta"], groom.inputs["Offset"])
+        final = groom.outputs["Geometry"]
+    output = node("NodeGroupOutput", 2340, 320).inputs[0]
+    link(final, output)
 
     if hasattr(mod, "properties") and hasattr(mod.properties, "inputs"):
         getattr(mod.properties.inputs, cards_sock.identifier).value = cards_obj
@@ -235,7 +271,7 @@ def attach_surface_follow(curves_obj, cards_obj):
             data.attributes[f"_c2s_axis{i}"].data.foreach_get("vector", values.ravel())
             axes.append(values.reshape(len(data.curves), -1, 3))
     finally:
-        link(set_fin.outputs["Geometry"], output)
+        link(final, output)
         for item in temporary:
             ng.nodes.remove(item)
     return axes

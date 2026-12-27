@@ -21,6 +21,10 @@ def _poll_curves(self, obj: bpy.types.Object) -> bool:
     return obj is not None and obj.type == "CURVES"
 
 
+def _poll_guide(self, obj):
+    return obj is not None and obj.type == "CURVE"
+
+
 def _switch_pipeline(settings, context):
     live = settings.pipeline == "NEXT_GEN"
     settings.n_strands = 5000 if live else 18000
@@ -88,6 +92,17 @@ class Card2StrandSettings(bpy.types.PropertyGroup):
     window_strength: FloatProperty(name="Window Sheen", min=0, max=2, default=.28,
         description="Camera-only Kajiya-Kay highlight, zero disables this lobe")
     show_volume_panel: BoolProperty(name="Secondary Locks", default=False)
+    guide_mode: EnumProperty(name="Guides", default="AUTO", items=[
+        ("AUTO", "From Locks", "Follow the mean direction of each bundle"),
+        ("CURVE", "Curve Object", "Comb with open Poly or Bezier splines at bind time"),
+        ("OFF", "Off", "Do not comb the strands")])
+    guide_strength: FloatProperty(name="Guide Strength", min=0., max=1., default=.28)
+    guide_radius_mm: FloatProperty(name="Influence (mm)", min=.1, max=500., default=35.)
+    guide_object: PointerProperty(name="Guide Curves", type=bpy.types.Object, poll=_poll_guide)
+    collision_collection: PointerProperty(name="Body / Clothing", type=bpy.types.Collection,
+        description="Mesh colliders below the head, evaluated once on Generate in the bind pose")
+    collision_ceiling: FloatProperty(name="Upper Z / Head Radius", min=-5., max=1., default=-.56,
+        description="Upper limit for body and clothing clearance in the local head frame")
     color_calibration: FloatProperty(name="Auto Color", min=0., max=1., default=1.)
     color_ev: FloatProperty(name="Color Exposure (EV)", min=-4., max=4., default=0.)
     color_saturation: FloatProperty(name="Color Saturation", min=0., max=3., default=1.)
@@ -106,7 +121,7 @@ class Card2StrandSettings(bpy.types.PropertyGroup):
     )
     collider_mesh: PointerProperty(
         name="Head Collider",
-        description="Optional watertight head/neck collider mesh for initial clearance guard",
+        description="Face mesh in Next Gen, or watertight head/neck mesh for Classic",
         type=bpy.types.Object,
         poll=_poll_mesh,
     )
@@ -260,7 +275,7 @@ class Card2StrandSettings(bpy.types.PropertyGroup):
     )
     collider_clearance_mm: FloatProperty(
         name="Collider Clearance (mm)",
-        description="Minimum clearance pushed outside the Head Collider mesh",
+        description="Target surface gap at bind time. Roots stay fixed and sharp bends are limited",
         default=2.5,
         min=0.0,
         max=25.0,

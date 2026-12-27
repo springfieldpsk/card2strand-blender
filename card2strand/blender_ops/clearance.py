@@ -1,0 +1,158 @@
+"""Bind-time head and garment envelopes. No runtime Python or normal-sign test."""
+import numpy as np
+from mathutils.bvhtree import BVHTree
+
+from ..core.guides import clear_surface, detour, restore_length
+from .mesh_extract import extract_simple_mesh_world
+
+
+class Envelope:
+    """First depth from the outside, even on an open or double-sided panel."""
+
+    def __init__(self, meshes):
+        vertices, triangles = [], []
+        start = 0
+        for v, f in meshes:
+            vertices.append(v)
+            triangles.append(f+start)
+            start += len(v)
+        v = np.concatenate(vertices)
+        self.lo, self.hi = v.min(0), v.max(0)
+        self.tree = BVHTree.FromPolygons(v.tolist(), np.concatenate(triangles).tolist(), all_triangles=True)
+
+    def open_roots(self, paths, skull_radius=0.):
+        # Reject intersections before committing the triangle anchors.
+        end = min(4, paths.shape[1])
+        keep = ~self.crossings(paths[:, :end])
+        if skull_radius:
+            # Discard short inward-facing stubs buried inside a full head.
+            dist = np.linalg.norm(paths, axis=2) / skull_radius
+            keep &= ~((dist.max(1) < .98) & (dist[:, -1] < .80) &
+                      (dist[:, 0] > dist[:, -1]) &
+                      (np.linalg.norm(paths[:, -1]-paths[:, 0], axis=1) < .75*skull_radius))
+        return keep
+
+    def crossings(self, paths, epsilon=0.):
+        """One flag per strand. Chunk the broad phase for large grooms."""
+        flags = np.zeros(len(paths), bool)
+        for start in range(0, len(paths), 4096):
+            chunk = paths[start:start+4096]
+            a, b = chunk[:, :-1], chunk[:, 1:]
+            possible = ((np.minimum(a, b) <= self.hi) & (np.maximum(a, b) >= self.lo)).all(2)
+            i, j = np.nonzero(possible)
+            delta = b[i, j] - a[i, j]
+            lengths = np.linalg.norm(delta, axis=1)
+            directions = delta / np.maximum(lengths[:, None], 1.e-12) if epsilon else delta
+            for row, origin, vector, length in zip(i+start, a[i, j].tolist(), directions.tolist(), lengths.tolist()):
+                if flags[row] or length <= epsilon:
+                    continue
+                hit = self.tree.ray_cast(origin, vector, length)[3]
+                if hit is not None and (not epsilon or epsilon < hit < length-epsilon):
+                    flags[row] = True
+        return flags
+
+    def sample(self, points, sign, radius, ceiling=np.inf):
+        xz = points[..., ::2].reshape(-1, 2)
+        lo = np.maximum(xz.min(0), self.lo[::2])
+        hi = np.minimum(xz.max(0), self.hi[::2])
+        hi[1] = min(hi[1], ceiling)
+        if np.any(hi < lo):
+            return None
+        if np.isfinite(ceiling):
+            lo[0] = max(self.lo[0], lo[0] - radius)
+            hi[0] = min(self.hi[0], hi[0] + radius)
+        pitch = max(radius/72, (hi-lo).max()/650, 1.e-6)
+        lo -= pitch*3
+        nx, nz = np.ceil((hi-lo)/pitch).astype(int)+4
+        depth = np.full((nx, nz), -np.inf, np.float32)
+        start = float(self.hi[1]+pitch if sign == 1 else self.lo[1]-pitch)
+        direction = (0., -sign, 0.)
+        zs = (lo[1]+np.arange(nz)*pitch).tolist()
+        for i, x in enumerate((lo[0]+np.arange(nx)*pitch).tolist()):
+            for j, z in enumerate(zs):
+                hit = self.tree.ray_cast((x, start, z), direction)[0]
+                if hit is not None:
+                    depth[i, j] = sign*hit.y
+        # Conservative footprint covering narrow seams between triangles.
+        padded = np.pad(depth, 1, constant_values=-np.inf)
+        depth = np.maximum.reduce([padded[i:i+nx, j:j+nz] for i in range(3) for j in range(3)])
+
+        def lookup(q):
+            ix, iz = np.rint((q[..., ::2]-lo)/pitch).astype(np.int32).transpose(2, 0, 1)
+            valid = (ix >= 0) & (ix < nx) & (iz >= 0) & (iz < nz) & (q[..., 2] <= ceiling)
+            result = np.full(ix.shape, -np.inf, np.float32)
+            result[valid] = depth[ix[valid], iz[valid]]
+            return result
+        return lookup
+
+
+def colliders(settings, source, center, rotation):
+    def extract(objects):
+        meshes = []
+        for obj in objects:
+            if obj == source:
+                raise ValueError("Keep the source hair cards outside the collision collection.")
+            mesh = extract_simple_mesh_world(obj)
+            if mesh:
+                v, f = mesh
+                meshes.append(((v-center) @ rotation, f))
+        if not meshes:
+            raise ValueError("The collider selection contains no usable mesh faces.")
+        return Envelope(meshes)
+
+    face = extract([settings.collider_mesh]) if settings.collider_mesh else None
+    group = settings.collision_collection
+    clothing = extract([obj for obj in group.all_objects if obj != settings.collider_mesh]) if group else None
+    return face, clothing
+
+
+def intersection_report(settings, positions, main):
+    """Evaluate every selected mesh separately, including any head accessories."""
+    targets = [settings.collider_mesh] if settings.collider_mesh else []
+    if settings.collision_collection:
+        targets.extend(o for o in settings.collision_collection.all_objects
+                       if o.type == 'MESH' and o != settings.collider_mesh)
+    results = []
+    for obj in targets:
+        mesh = extract_simple_mesh_world(obj)
+        if not mesh:
+            continue
+        envelope = Envelope([mesh])
+        roots = envelope.crossings(positions[:main, :4], 1.e-7)
+        shafts = envelope.crossings(positions[:main, 3:], 1.e-7)
+        caps = envelope.crossings(positions[main:], 1.e-7)
+        results.append(f"{obj.name} {(roots | shafts).sum()} / {shafts.sum()} / {caps.sum()}")
+    if not results:
+        raise ValueError("Choose a head collider or a collection of body and clothing meshes.")
+    return " | ".join(results)
+
+
+def avoid(points, radii, radius, gap, face, clothing, height):
+    result = points.copy()
+
+    def solve(mask, envelope, side, ceiling=np.inf):
+        if not mask.any():
+            return
+        paths = result[mask]
+        lookup = envelope.sample(paths, side, radius, ceiling)
+        if lookup is not None:
+            if np.isfinite(ceiling):
+                steered = detour(paths, lookup, side, gap, radius, ceiling)
+                clear = clear_surface(steered, radii[mask], lookup, side, gap, radius)
+                paths = restore_length(paths, clear)
+                # Trimming can move knots across the panel boundary. Recheck
+                # interior samples on the new segments before storing offsets.
+            result[mask] = clear_surface(paths, radii[mask], lookup, side, gap, radius)
+
+    if face:
+        # Only the facial side. Do not project the nape through the skull.
+        front = (points[:, :, 1].mean(1) < -.25*radius) & (points[:, -1, 1] < 0.)
+        solve(front, face, -1)
+    if clothing:
+        # Keep a lock on the same side along its entire length. Exclude the
+        # headdress by height, even when it shares a mesh with a costume.
+        low = points[..., 2].min(1) < height
+        front = points[:, -max(2, points.shape[1]//5):, 1].mean(1) < 0
+        for mask, sign in ((front, -1), (~front, 1)):
+            solve(low & mask, clothing, sign, height)
+    return result

@@ -124,6 +124,26 @@ class CARD2STRAND_PT_main(bpy.types.Panel):
         col.prop(settings, "root_radius_mm")
         col.prop(settings, "tip_radius_ratio")
 
+        if live:
+            box = layout.box()
+            box.label(text="Guides & Bind Clearance", icon="CURVE_DATA")
+            col = box.column(align=True)
+            col.prop(settings, "guide_mode")
+            if settings.guide_mode == "CURVE":
+                col.prop(settings, "guide_object")
+                col.prop(settings, "guide_radius_mm")
+            if settings.guide_mode != "OFF":
+                col.prop(settings, "guide_strength")
+            if settings.export_curves_obj:
+                col.operator("card2strand.create_guides")
+            col.prop(settings, "collider_mesh")
+            col.prop(settings, "collision_collection")
+            if settings.collision_collection:
+                col.prop(settings, "collision_ceiling")
+            if settings.collider_mesh or settings.collision_collection:
+                col.prop(settings, "collider_clearance_mm")
+                col.label(text="Bind pose only • regenerate after edits")
+
         # 4. Color & Shading
         box = layout.box()
         row = box.row()
@@ -171,6 +191,8 @@ class CARD2STRAND_PT_main(bpy.types.Panel):
         if live:
             box.prop(settings, "export_curves_obj", text="Result")
             box.operator("card2strand.audit", icon="CHECKMARK")
+            if settings.collider_mesh or settings.collision_collection:
+                box.operator("card2strand.intersections", icon="VIEWZOOM")
 
         # 6. Alembic Export
         box = layout.box()

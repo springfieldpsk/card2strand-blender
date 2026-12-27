@@ -14,7 +14,9 @@ from .blender_ops import (
     extract_simple_mesh_world,
 )
 from .blender_ops.curves_builder import previous_output, remove_output
-from .blender_ops.live_groom import audit_live, generate_live, _read
+from .blender_ops.live_groom import audit_live, generate_live, _evaluated, _read
+from .blender_ops.guide_curves import editable_guides
+from .blender_ops.clearance import intersection_report
 from .core.regions import estimate_origin, head_layout
 from .core.pigment import calibrate
 from .core import (
@@ -184,6 +186,32 @@ def _material(obj, settings):
     return mat
 
 
+class CARD2STRAND_OT_guides(bpy.types.Operator):
+    """Create editable guides from the live groom. Edit the curves, then generate again"""
+    bl_idname = "card2strand.create_guides"
+    bl_label = "Create Editable Guides"
+    bl_options = {"UNDO"}
+
+    def execute(self, context):
+        settings = context.scene.card2strand
+        obj = _resolve_curves_obj(context, settings)
+        try:
+            audit_live(obj)
+            n = obj["c2s_main"]
+            guides = editable_guides(obj, _evaluated(obj)[:n], _read(obj.data, "bundle_id")[:n],
+                                     context.collection)
+        except Exception as exc:
+            self.report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
+        settings.guide_object = guides
+        settings.guide_mode = "CURVE"
+        for item in context.selected_objects:
+            item.select_set(False)
+        guides.select_set(True)
+        context.view_layer.objects.active = guides
+        return {"FINISHED"}
+
+
 class CARD2STRAND_OT_density(bpy.types.Operator):
     """Set density and resolution without changing the source or styling"""
     bl_idname = "card2strand.density"
@@ -207,6 +235,32 @@ class CARD2STRAND_OT_audit(bpy.types.Operator):
         settings = context.scene.card2strand
         try:
             settings.last_status = audit_live(_resolve_curves_obj(context, settings))
+        except Exception as exc:
+            settings.last_status = str(exc)
+            self.report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
+        self.report({"INFO"}, settings.last_status)
+        return {"FINISHED"}
+
+
+class CARD2STRAND_OT_intersections(bpy.types.Operator):
+    """Count strand centreline crossings per mesh, including accessories, at the current frame"""
+    bl_idname = "card2strand.intersections"
+    bl_label = "Check Intersections"
+
+    def execute(self, context):
+        settings = context.scene.card2strand
+        obj = _resolve_curves_obj(context, settings)
+        try:
+            if not obj or not obj.get("c2s_main"):
+                raise ValueError("Generate a Next Gen groom first.")
+            matrix = np.array(obj.evaluated_get(context.evaluated_depsgraph_get()).matrix_world)
+            positions = _evaluated(obj) @ matrix[:3, :3].T + matrix[:3, 3]
+            if positions.shape[:2] != (len(obj.data.curves), obj["c2s_steps"]):
+                raise ValueError("Strand topology changed. Regenerate the hair.")
+            report = intersection_report(settings, positions, obj["c2s_main"])
+            legend = bpy.app.translations.pgettext_iface("Main / after segment 3 / crown")
+            settings.last_status = f"F{context.scene.frame_current} | {legend} | {report}"
         except Exception as exc:
             settings.last_status = str(exc)
             self.report({"ERROR"}, str(exc))
@@ -410,8 +464,10 @@ class CARD2STRAND_OT_export_alembic(bpy.types.Operator):
 
 
 CLASSES = (
+    CARD2STRAND_OT_guides,
     CARD2STRAND_OT_density,
     CARD2STRAND_OT_audit,
+    CARD2STRAND_OT_intersections,
     CARD2STRAND_OT_analyze_cards,
     CARD2STRAND_OT_generate,
     CARD2STRAND_OT_build_material,

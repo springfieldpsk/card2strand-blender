@@ -113,7 +113,7 @@ def _resample(paths, heights, field, vertices, center, steps, min_length, revers
 
 
 def trace_isolines(cards, center, *, count, steps, seed, min_length, axis="AUTO", reverse=False,
-                   face_weights=None, guard_radius=0., root_floor=-.05):
+                   face_weights=None, guard_radius=0., root_floor=-.05, root_filter=None):
     """Return exact evaluated vertex indices, UVs and point positions in metres."""
     if count < 1 or steps < 6 or not cards:
         raise ValueError("Next Gen requires hair cards and at least 6 points per strand.")
@@ -199,6 +199,10 @@ def trace_isolines(cards, center, *, count, steps, seed, min_length, axis="AUTO"
             delta = pos[:, 0] - pos[:, -1]
             keep = ((np.linalg.norm(delta, axis=1) >= .38 * guard_radius)
                     & (pos[:, :, 2].max(1) >= root_floor * guard_radius))
+            valid[valid] = keep
+            pos, a, b, c, s, t = (value[keep] for value in (pos, a, b, c, s, t))
+        if root_filter is not None and len(pos):
+            keep = root_filter(pos)
             valid[valid] = keep
             pos, a, b, c, s, t = (value[keep] for value in (pos, a, b, c, s, t))
         if not len(pos):
