@@ -14,8 +14,9 @@ from .blender_ops import (
     extract_simple_mesh_world,
 )
 from .blender_ops.curves_builder import previous_output, remove_output
-from .blender_ops.live_groom import audit_live, generate_live
+from .blender_ops.live_groom import audit_live, generate_live, _read
 from .core.regions import estimate_origin, head_layout
+from .core.pigment import calibrate
 from .core import (
     GenerationConfig,
     classify_hair_islands,
@@ -147,10 +148,29 @@ class CARD2STRAND_OT_analyze_cards(bpy.types.Operator):
 
 
 def _material(obj, settings):
+    base = tuple(settings.fallback_base_color)
+    attribute = "hair_color"
+    pigment = strength = 0.
+    if obj.get("c2s_socket"):
+        strength = settings.color_calibration
+        args = strength, settings.color_ev, settings.color_saturation
+        attrs = obj.data.attributes
+        if attribute in attrs and args != (0., 0., 1.):
+            rgba = np.empty((len(obj.data.points), 4), np.float32)
+            attrs[attribute].data.foreach_get("color", rgba.ravel())
+            regions = _read(obj.data, "hair_region") if "hair_region" in attrs else None
+            rgba[:, :3], pigment = calibrate(rgba[:, :3], *args, regions=regions)
+            attribute = "hair_albedo"
+            out = attrs.get(attribute) or attrs.new(attribute, "FLOAT_COLOR", "POINT")
+            out.data.foreach_set("color", rgba.ravel())
+            obj.data.update_tag()
+        elif attribute not in attrs:
+            base, pigment = calibrate(base, *args)
     mat = build_principled_hair_material(
         name=f"M_{obj.name}",
         use_hair_color_attr="hair_color" in obj.data.attributes,
-        base_color=tuple(settings.fallback_base_color),
+        base_color=base, color_attribute=attribute,
+        calibration=strength, pigment=pigment,
         roughness=settings.mat_roughness,
         radial_roughness=settings.mat_radial_roughness,
         coat=settings.mat_coat,

@@ -88,6 +88,9 @@ class Card2StrandSettings(bpy.types.PropertyGroup):
     window_strength: FloatProperty(name="Window Sheen", min=0, max=2, default=.28,
         description="Camera-only Kajiya-Kay highlight, zero disables this lobe")
     show_volume_panel: BoolProperty(name="Secondary Locks", default=False)
+    color_calibration: FloatProperty(name="Auto Color", min=0., max=1., default=1.)
+    color_ev: FloatProperty(name="Color Exposure (EV)", min=-4., max=4., default=0.)
+    color_saturation: FloatProperty(name="Color Saturation", min=0., max=3., default=1.)
     # --- Input objects ---
     source_mesh: PointerProperty(
         name="Hair Cards Mesh",

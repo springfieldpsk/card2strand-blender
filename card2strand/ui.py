@@ -145,6 +145,9 @@ class CARD2STRAND_PT_main(bpy.types.Panel):
                 col.prop(settings, "mat_radial_roughness")
                 col.prop(settings, "mat_coat")
                 if live:
+                    col.prop(settings, "color_calibration")
+                    col.prop(settings, "color_ev")
+                    col.prop(settings, "color_saturation")
                     col.prop(settings, "window_strength")
                 col.prop(settings, "mat_root_darkening")
                 col.prop(settings, "mat_backlit_translucency")

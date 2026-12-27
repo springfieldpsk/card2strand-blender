@@ -33,6 +33,9 @@ def build_principled_hair_material(
     replace_existing: bool = True,
     silk: bool = False,
     window_strength: float = .28,
+    color_attribute: str = "hair_color",
+    calibration: float = 0.,
+    pigment: float = 0.,
 ) -> bpy.types.Material:
     """Build an anti-flicker Principled Hair BSDF (Chiang) Cycles material.
 
@@ -72,8 +75,8 @@ def build_principled_hair_material(
     rand_map = add_node("ShaderNodeMapRange", -540, 260)
     rand_map.inputs["From Min"].default_value = 0.0
     rand_map.inputs["From Max"].default_value = 1.0
-    rand_map.inputs["To Min"].default_value = 0.88
-    rand_map.inputs["To Max"].default_value = 1.08
+    rand_map.inputs["To Min"].default_value = .88 - .42*calibration
+    rand_map.inputs["To Max"].default_value = 1.08 + .16*calibration
     links.new(snap_rand.outputs["Value"], rand_map.inputs["Value"])
 
     # Root AO darkening over first 22% of strand length
@@ -81,7 +84,7 @@ def build_principled_hair_material(
     root_map.clamp = True
     root_map.inputs["From Min"].default_value = 0.0
     root_map.inputs["From Max"].default_value = 0.22
-    root_map.inputs["To Min"].default_value = float(root_darkening)
+    root_map.inputs["To Min"].default_value = float(root_darkening)*(1-.31*(calibration-pigment))
     root_map.inputs["To Max"].default_value = 1.0
     links.new(hair_info.outputs["Intercept"], root_map.inputs["Value"])
 
@@ -94,7 +97,7 @@ def build_principled_hair_material(
     # Base color source: Attribute("hair_color") or RGB constant
     if use_hair_color_attr:
         col_src = add_node("ShaderNodeAttribute", -740, 480)
-        col_src.attribute_name = "hair_color"
+        col_src.attribute_name = color_attribute
         base_out = col_src.outputs["Color"]
     else:
         col_src = add_node("ShaderNodeRGB", -740, 480)
@@ -147,10 +150,16 @@ def build_principled_hair_material(
     # Subtle backlit translucency toward tips
     shader_out = bsdf.outputs["BSDF"]
     if silk:
+        # Pale fibres support a second cold reflection. On saturated dyes
+        # let the coloured transmission dominate the neutral highlight.
+        bsdf.inputs["Roughness"].default_value = roughness*(1-.22*calibration)
+        bsdf.inputs["Radial Roughness"].default_value = radial_roughness*(1-.22*calibration)
+        backlit_translucency *= 1-.56*calibration
         mat.cycles.emission_sampling = "NONE"
         snap_rand.inputs[1].default_value = .02
         bsdf.inputs["Random Roughness"].default_value = .02
-        shader_out = _silk_reflection(nt, bsdf, window_strength)
+        sheen = 1-.96*pigment
+        shader_out = _silk_reflection(nt, bsdf, window_strength*sheen, sheen)
 
     if backlit_translucency > 1e-4:
         translucent = add_node("ShaderNodeBsdfTranslucent", 100, -40)
@@ -177,8 +186,9 @@ def build_principled_hair_material(
         fly_attr.attribute_name = "fuzz" if silk else "is_flyaway"
 
         sh_w = add_node("ShaderNodeMath", 100, 440)
-        sh_w.operation = "MULTIPLY"
+        sh_w.operation = "MULTIPLY_ADD"
         sh_w.inputs[1].default_value = float(flyaway_shadow_alpha)
+        sh_w.inputs[2].default_value = .32*calibration
         links.new(fly_attr.outputs["Fac"], sh_w.inputs[0])
 
         sh_fac = add_node("ShaderNodeMath", 340, 480)
@@ -198,7 +208,7 @@ def build_principled_hair_material(
     return mat
 
 
-def _silk_reflection(nt, hair_bsdf, strength):
+def _silk_reflection(nt, hair_bsdf, strength, reflectivity=1.):
     """Chiang plus a fine reflection lobe and a camera-only window highlight."""
     nodes, links = nt.nodes, nt.links
     # 1. Crisp micro-fiber secondary reflection lobe (pearl-cool sheen)
@@ -206,7 +216,7 @@ def _silk_reflection(nt, hair_bsdf, strength):
     refl.name = "Silk • Fibre reflection"
     refl.component = "Reflection"
     refl.location = (180, 700)
-    refl.inputs["Color"].default_value = (0.042, 0.045, 0.052, 1.0)
+    refl.inputs["Color"].default_value = (*(v*reflectivity for v in (.042, .045, .052)), 1.)
     refl.inputs["RoughnessU"].default_value = 0.058
     refl.inputs["RoughnessV"].default_value = 0.215
     refl.inputs["Offset"].default_value = 0.024

@@ -1,6 +1,9 @@
 """Simplified Chinese labels for Blender's built-in UI translation system."""
 
 _LABELS = {
+    "Auto Color": "自动发色校准",
+    "Color Exposure (EV)": "发色曝光 (EV)",
+    "Color Saturation": "发色饱和度",
     "Card2Strand Hair": "Card2Strand 发丝生成",
     "Surface Follow  /  Cycles": "表面跟随  /  Cycles",
     "Input Meshes": "输入网格",
