@@ -14,8 +14,17 @@ def previous_output(name, replace_existing):
     return obj
 
 
+def braid_of(obj):
+    return next((child for child in obj.children if child.get("c2s_plait") and
+                 child.get("c2s_generated") and child.type == 'CURVES' and
+                 not child.library and not child.override_library), None)
+
+
 def remove_output(obj):
     """Only dispose of generated, unshared data owned by this output."""
+    braid = braid_of(obj)
+    if braid is not None:
+        remove_output(braid)
     data = obj.data
     groups = [m.node_group for m in obj.modifiers if m.type == "NODES" and m.node_group
               and m.node_group.get("c2s_generated")]

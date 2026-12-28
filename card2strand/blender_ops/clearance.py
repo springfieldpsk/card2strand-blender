@@ -106,7 +106,7 @@ def colliders(settings, source, center, rotation):
     return face, clothing
 
 
-def intersection_report(settings, positions, main):
+def intersection_report(settings, positions, main, braid=None):
     """Evaluate every selected mesh separately, including any head accessories."""
     targets = [settings.collider_mesh] if settings.collider_mesh else []
     if settings.collision_collection:
@@ -121,7 +121,10 @@ def intersection_report(settings, positions, main):
         roots = envelope.crossings(positions[:main, :4], 1.e-7)
         shafts = envelope.crossings(positions[:main, 3:], 1.e-7)
         caps = envelope.crossings(positions[main:], 1.e-7)
-        results.append(f"{obj.name} {(roots | shafts).sum()} / {shafts.sum()} / {caps.sum()}")
+        line = f"{obj.name} {(roots | shafts).sum()} / {shafts.sum()} / {caps.sum()}"
+        if braid is not None:
+            line += f" / {envelope.crossings(braid, 1.e-7).sum()}"
+        results.append(line)
     if not results:
         raise ValueError("Choose a head collider or a collection of body and clothing meshes.")
     return " | ".join(results)

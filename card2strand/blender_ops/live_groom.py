@@ -9,7 +9,8 @@ import numpy as np
 
 from ..core.color_sampling import bilinear_sample_image
 from ..core.fringe_layers import FringeLayers, layer_fringe
-from ..core.crown import comb_dome, frame, splice_roots
+from ..core.crown import comb_dome, frame, splice_roots, _supports
+from ..core.braid import braid_paths, weave
 from ..core.silhouette import shape_back
 from ..core.guides import comb, limit_bends
 from .clearance import avoid, colliders
@@ -99,7 +100,7 @@ def audit_live(obj):
     edge = a + _read(data, "edge_t")[roots, None] * (b - a)
     expected = edge + _read(data, "face_t")[roots, None] * (c - edge)
     if "crown_coord" in data.attributes:
-        crown = _read(data, "hair_region") == CROWN
+        crown = _read(data, "hair_region") >= CROWN
         anchor = np.flatnonzero(crown)[0]
         basis = frame([a[anchor], b[anchor], c[anchor]])
         coord = _read(data, "crown_coord", 3)[roots[crown]]
@@ -281,6 +282,46 @@ def _append_crown(trace, layout, settings, obstacles):
                                             .00044 * settings.root_radius_mm * crown["width"]])
 
 
+def _create_braid(parent, source, layout, center, rotation, trace, settings, collection, name):
+    guides = None
+    if settings.braid_mode == "CURVE":
+        guides = read_guides(settings.braid_object, center, rotation)
+    width = settings.braid_width*layout.radius
+    paths = braid_paths(layout, settings.braid_mode, guides, width, .001*settings.braid_outset)
+    if not paths:
+        return 0
+    woven = weave(paths, width=width, pitch=settings.braid_pitch*layout.radius,
+                  per_path=settings.braid_strands, seed=settings.seed+73, head_radius=layout.radius)
+    p = woven["positions"]
+    n, steps = p.shape[:2]
+    ids, support = _supports(layout)
+    local = (p-support[0]) @ frame(support).T
+    result = dict(positions=p @ rotation.T+center, strand_radii=.00052*settings.root_radius_mm*woven["width"],
+                  card_ids=np.full(n, -1), is_flyaway=np.zeros(n, bool))
+    if "strand_colors" in trace:
+        sample = trace["strand_colors"][:settings.n_strands:8]
+        result["strand_colors"] = np.median(sample, axis=(0,1))*woven["tone"][...,None]
+    obj = create_hair_curves_object(name+" • Braid", result, collection=collection)
+    obj.parent = parent
+    obj["c2s_plait"] = len(paths)
+    obj["c2s_topology"] = parent["c2s_topology"]
+    obj["c2s_steps"] = steps
+    data = obj.data
+    for key, index in zip(("edge_a","edge_b","face_c"), ids):
+        _write(data, key, np.full((n,steps), index, np.int32))
+    for key in ("edge_t", "face_t", "fuzz"):
+        _write(data, key, np.zeros((n,steps), np.float32))
+    _write(data, "hair_region", np.full(n, CROWN+1, np.int32), "CURVE")
+    _write(data, "bundle_id", woven["bundle_id"], "CURVE")
+    _write(data, "hair_tone", woven["tone"])
+    data.attributes.new("is_crown", "BOOLEAN", "CURVE").data.foreach_set("value", np.ones(n,bool))
+    data.attributes.new("crown_coord", "FLOAT_VECTOR", "POINT").data.foreach_set(
+        "vector", np.ascontiguousarray(local, dtype=np.float32).ravel())
+    attach_surface_follow(obj, source)
+    audit_live(obj)
+    return n
+
+
 def generate_live(source, layout, center, rotation, texture, settings, collection, name):
     start = time.perf_counter()
     check_source(source)
@@ -324,6 +365,8 @@ def generate_live(source, layout, center, rotation, texture, settings, collectio
     obj = create_hair_curves_object(name, trace, collection=collection, replace_existing=False)
     try:
         audit = _bind(obj, source, trace, locks, layers, fuzz, settings, center, rotation, layout.radius, obstacles)
+        braid = _create_braid(obj, source, layout, center, rotation, trace, settings, collection, name)
+        obj["c2s_braid"] = braid
         counts = np.bincount(trace["regions"], minlength=len(REGIONS))
         obj["c2s_region_counts"] = counts.tolist()
         obj["c2s_radius_mm"] = 1000 * layout.radius
@@ -333,6 +376,7 @@ def generate_live(source, layout, center, rotation, texture, settings, collectio
                    f"{n_cards}/{len(layout.main)} cards | {distribution} | "
                    f"{int(locks.bundle_id.max())+1} locks | {int(locks.wisps.sum())} wisps | "
                    f"{int((layers >= 0).sum())} fringe | "
+                   f"{obj.get('c2s_bridge', 0)} bridge | {obj.get('c2s_tail', 0)} gathered | {braid} braid | "
                    f"{obj.get('c2s_guided', 0)} guided | {obj.get('c2s_avoided', 0)} adjusted | "
                    f"{'UV color' if 'strand_colors' in trace else 'Fallback color'} | "
                    f"{audit} | {time.perf_counter()-start:.2f}s")

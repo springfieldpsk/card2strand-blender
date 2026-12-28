@@ -234,6 +234,9 @@ def attach_surface_follow(curves_obj, cards_obj):
     link(ends.outputs[0], invert.inputs[0])
     link(invert.outputs[0], set_fin.inputs["Selection"])
     final = set_fin.outputs["Geometry"]
+    if curves_obj.get("c2s_plait"):
+        # Keep the fine crossing pattern intact.
+        final = set_base.outputs["Geometry"]
     if "groom_delta" in curves_obj.data.attributes:
         groom = node("GeometryNodeSetPosition", 2100, 320)
         link(final, groom.inputs["Geometry"])

@@ -130,8 +130,15 @@ class CARD2STRAND_PT_main(bpy.types.Panel):
             col = box.column(align=True)
             if settings.generate_crown:
                 col.prop(settings, "crown_blend")
-            for key in ("tail_gather", "rear_fill"):
+            for key in ("tail_gather", "rear_fill", "braid_mode"):
                 col.prop(settings, key)
+            if settings.braid_mode != "OFF":
+                if settings.braid_mode == "CURVE":
+                    col.prop(settings, "braid_object")
+                else:
+                    col.prop(settings, "braid_outset")
+                for key in ("braid_width", "braid_pitch", "braid_strands"):
+                    col.prop(settings, key)
             box = layout.box()
             box.label(text="Guides & Bind Clearance", icon="CURVE_DATA")
             col = box.column(align=True)

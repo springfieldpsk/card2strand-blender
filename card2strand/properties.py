@@ -95,6 +95,15 @@ class Card2StrandSettings(bpy.types.PropertyGroup):
     crown_blend: FloatProperty(name="Blend Crown Roots", min=0., max=1., default=.85)
     tail_gather: FloatProperty(name="Ponytail Gathering", min=0., max=1., default=.56)
     rear_fill: FloatProperty(name="Close Rear Gaps", min=0., max=1., default=.83)
+    braid_mode: EnumProperty(name="Separate Braid", default="AUTO", items=[
+        ("AUTO", "Detect Crown Band", "Look for a distinct arch joining the temples"),
+        ("CURVE", "Curve Object", "Weave over each open spline in head space"),
+        ("OFF", "Off", "Skip the separate plait")])
+    braid_object: PointerProperty(name="Braid Path", type=bpy.types.Object, poll=_poll_guide)
+    braid_width: FloatProperty(name="Width / Head Radius", min=.02, max=.6, default=.20)
+    braid_pitch: FloatProperty(name="Pitch / Head Radius", min=.12, max=2., default=.46)
+    braid_outset: FloatProperty(name="Band Offset (mm)", min=-30., max=30., default=0.)
+    braid_strands: IntProperty(name="Fibres per Braid", min=30, max=10000, default=2700)
     guide_mode: EnumProperty(name="Guides", default="AUTO", items=[
         ("AUTO", "From Locks", "Follow the mean direction of each bundle"),
         ("CURVE", "Curve Object", "Comb with open Poly or Bezier splines at bind time"),

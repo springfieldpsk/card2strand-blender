@@ -13,7 +13,7 @@ from .blender_ops import (
     extract_hair_mesh_world,
     extract_simple_mesh_world,
 )
-from .blender_ops.curves_builder import previous_output, remove_output
+from .blender_ops.curves_builder import previous_output, remove_output, braid_of
 from .blender_ops.live_groom import audit_live, generate_live, _evaluated, _read
 from .blender_ops.guide_curves import editable_guides
 from .blender_ops.clearance import intersection_report
@@ -234,7 +234,11 @@ class CARD2STRAND_OT_audit(bpy.types.Operator):
     def execute(self, context):
         settings = context.scene.card2strand
         try:
-            settings.last_status = audit_live(_resolve_curves_obj(context, settings))
+            obj = _resolve_curves_obj(context, settings)
+            settings.last_status = audit_live(obj)
+            braid = braid_of(obj)
+            if braid:
+                settings.last_status += " | Braid " + audit_live(braid)
         except Exception as exc:
             settings.last_status = str(exc)
             self.report({"ERROR"}, str(exc))
@@ -258,8 +262,15 @@ class CARD2STRAND_OT_intersections(bpy.types.Operator):
             positions = _evaluated(obj) @ matrix[:3, :3].T + matrix[:3, 3]
             if positions.shape[:2] != (len(obj.data.curves), obj["c2s_steps"]):
                 raise ValueError("Strand topology changed. Regenerate the hair.")
-            report = intersection_report(settings, positions, obj["c2s_main"])
+            child = braid_of(obj)
+            braid = None
+            if child:
+                matrix = np.array(child.evaluated_get(context.evaluated_depsgraph_get()).matrix_world)
+                braid = _evaluated(child) @ matrix[:3, :3].T + matrix[:3, 3]
+            report = intersection_report(settings, positions, obj["c2s_main"], braid)
             legend = bpy.app.translations.pgettext_iface("Main / after segment 3 / crown")
+            if child:
+                legend += " / " + bpy.app.translations.pgettext_iface("Separate Braid")
             settings.last_status = f"F{context.scene.frame_current} | {legend} | {report}"
         except Exception as exc:
             settings.last_status = str(exc)
@@ -351,6 +362,9 @@ class CARD2STRAND_OT_generate(bpy.types.Operator):
 
             if settings.create_material:
                 curves_obj.data.materials.append(_material(curves_obj, settings))
+                braid = braid_of(curves_obj)
+                if braid:
+                    braid.data.materials.append(_material(braid, settings))
             for o in context.selected_objects:
                 o.select_set(False)
             curves_obj.select_set(True)
@@ -365,6 +379,9 @@ class CARD2STRAND_OT_generate(bpy.types.Operator):
             if previous:
                 remove_output(previous)
                 curves_obj.name = curves_obj.data.name = name
+                braid = braid_of(curves_obj)
+                if braid:
+                    braid.name = braid.data.name = name+" • Braid"
 
         except Exception as exc:
             if curves_obj:
@@ -393,14 +410,18 @@ class CARD2STRAND_OT_build_material(bpy.types.Operator):
             return {"CANCELLED"}
 
         has_color = "hair_color" in curves_obj.data.attributes
-        mat = _material(curves_obj, settings)
-        old = curves_obj.data.materials[0] if curves_obj.data.materials else None
-        if curves_obj.data.materials:
-            curves_obj.data.materials[0] = mat
-        else:
-            curves_obj.data.materials.append(mat)
-        if old and old.get("c2s_generated") and not old.users:
-            bpy.data.materials.remove(old)
+        for target in (braid_of(curves_obj), curves_obj):
+            if not target:
+                continue
+            mat = _material(target, settings)
+            slots = target.data.materials
+            old = slots[0] if slots else None
+            if slots:
+                slots[0] = mat
+            else:
+                slots.append(mat)
+            if old and old.get("c2s_generated") and not old.users:
+                bpy.data.materials.remove(old)
 
         msg = f"Assigned material '{mat.name}' to '{curves_obj.name}' (hair_color={'ON' if has_color else 'OFF'})"
         settings.last_status = msg
