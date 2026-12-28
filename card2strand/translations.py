@@ -1,6 +1,8 @@
 """Simplified Chinese labels for Blender's built-in UI translation system."""
 
 _LABELS = {
+    "Crown & Long Hair": "发冠、后发与编发",
+    "Blend Crown Roots": "发冠衔接",
     "Guides & Bind Clearance": "引导线与绑定避让",
     "Guides": "引导方式",
     "From Locks": "按发束自动生成",

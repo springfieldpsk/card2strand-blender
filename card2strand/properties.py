@@ -92,6 +92,7 @@ class Card2StrandSettings(bpy.types.PropertyGroup):
     window_strength: FloatProperty(name="Window Sheen", min=0, max=2, default=.28,
         description="Camera-only Kajiya-Kay highlight, zero disables this lobe")
     show_volume_panel: BoolProperty(name="Secondary Locks", default=False)
+    crown_blend: FloatProperty(name="Blend Crown Roots", min=0., max=1., default=.85)
     guide_mode: EnumProperty(name="Guides", default="AUTO", items=[
         ("AUTO", "From Locks", "Follow the mean direction of each bundle"),
         ("CURVE", "Curve Object", "Comb with open Poly or Bezier splines at bind time"),

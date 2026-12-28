@@ -126,6 +126,11 @@ class CARD2STRAND_PT_main(bpy.types.Panel):
 
         if live:
             box = layout.box()
+            box.label(text="Crown & Long Hair", icon="CURVES_DATA")
+            col = box.column(align=True)
+            if settings.generate_crown:
+                col.prop(settings, "crown_blend")
+            box = layout.box()
             box.label(text="Guides & Bind Clearance", icon="CURVE_DATA")
             col = box.column(align=True)
             col.prop(settings, "guide_mode")

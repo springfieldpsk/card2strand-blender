@@ -9,7 +9,7 @@ import numpy as np
 
 from ..core.color_sampling import bilinear_sample_image
 from ..core.fringe_layers import FringeLayers, layer_fringe
-from ..core.crown import comb_dome, frame
+from ..core.crown import comb_dome, frame, splice_roots
 from ..core.guides import comb, limit_bends
 from .clearance import avoid, colliders
 from .guide_curves import read_guides
@@ -182,6 +182,8 @@ def _bind(obj, source, trace, locks, layers, fuzz, settings, center, rotation, r
     _write(data, "fringe_layer", np.pad(layers, (0, count), constant_values=-1), "CURVE")
     _write(data, "fuzz", np.pad(fuzz, ((0, count), (0, 0))))
     if count:
+        _write(data, "crown_bridge", trace["crown_bridge"], "CURVE")
+        obj["c2s_bridge"] = int(trace["crown_bridge"].sum())
         crown = data.attributes.new("is_crown", "BOOLEAN", "CURVE")
         crown.data.foreach_set("value", trace["regions"] == CROWN)
         local = data.attributes.new("crown_coord", "FLOAT_VECTOR", "POINT")
@@ -224,11 +226,23 @@ def _bind(obj, source, trace, locks, layers, fuzz, settings, center, rotation, r
     return audit_live(obj)
 
 
-def _append_crown(trace, layout, settings):
+def _append_crown(trace, layout, settings, obstacles):
     count = max(1, round(settings.n_strands * settings.crown_ratio))
     steps = settings.points_per_strand
     crown = comb_dome(layout, count=count, steps=steps, seed=settings.seed + 17,
                       parting=settings.crown_part, loft=.001*settings.crown_loft/layout.radius)
+    def blocked(paths):
+        flags = np.zeros(len(paths), bool)
+        for collider in obstacles:
+            if collider:
+                flags |= collider.crossings(paths)
+        return flags
+
+    bridge = splice_roots(crown, trace["positions"], layout.radius,
+                          settings.crown_blend, settings.seed+33, blocked if any(obstacles) else None)
+    trace["crown_bridge"] = np.zeros(settings.n_strands+count, np.int32)
+    if bridge is not None:
+        trace["crown_bridge"][settings.n_strands+bridge[0]] = 1
     trace["crown_coord"] = np.pad(crown["local"].astype("f"),
                                   ((settings.n_strands, 0), (0, 0), (0, 0)))
     for key, index in zip(("edge_a", "edge_b", "face_c"), crown["ids"]):
@@ -244,7 +258,13 @@ def _append_crown(trace, layout, settings):
     if "strand_colors" in trace:
         # A continuous root colour avoids dragging atlas seams across the dome.
         root = np.median(trace["strand_colors"][:, :5], axis=(0, 1))
-        trace["strand_colors"] = np.concatenate([trace["strand_colors"], root*crown["tone"][..., None]])
+        color = root*crown["tone"][..., None]
+        if bridge is not None:
+            dest, take = bridge
+            blend = np.linspace(0., .88, steps)[None,:,None]
+            samples = trace["strand_colors"][take, :max(2,steps//5)].mean(1)
+            color[dest] = color[dest]*(1-blend) + samples[:,None]*blend
+        trace["strand_colors"] = np.concatenate([trace["strand_colors"], color])
     trace["positions"] = np.concatenate([trace["positions"], crown["positions"]])
     trace["tone"] = np.concatenate([trace["tone"], crown["tone"]])
     trace["strand_radii"] = np.concatenate([trace["strand_radii"],
@@ -288,7 +308,7 @@ def generate_live(source, layout, center, rotation, texture, settings, collectio
         trace["strand_colors"] = bilinear_sample_image(texture, trace["strand_uvs"]) * locks.tone[..., None]
     n_cards = len(np.unique(trace["card_ids"]))
     if layout.full_head and settings.generate_crown:
-        _append_crown(trace, layout, settings)
+        _append_crown(trace, layout, settings, obstacles)
     trace["positions"] = (trace["positions"] @ rotation.T + center).astype("f")
     locks.offset[:] = locks.offset @ rotation.T
     obj = create_hair_curves_object(name, trace, collection=collection, replace_existing=False)
