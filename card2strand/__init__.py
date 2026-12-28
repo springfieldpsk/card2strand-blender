@@ -17,7 +17,7 @@ except ImportError:  # pragma: no cover - allows importing card2strand.core outs
 bl_info = {
     "name": "Card2Strand Hair Generator",
     "author": "prsk",
-    "version": (2, 2, 0),
+    "version": (2, 3, 0),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > Card2Strand",
     "description": "Generate layered hair from cards with live Surface Follow or static volume",
