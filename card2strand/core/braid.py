@@ -1,0 +1,130 @@
+"""Fit a transverse arch from source panels and weave independent plaits."""
+import numpy as np
+
+from .crown import fit_dome
+from .guides import resample
+from .silhouette import smooth
+
+
+def _unit(v):
+    return v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1.e-12)
+
+
+def band_panel(layout):
+    """A narrow continuous strip over both temples, distinct from a skull cap."""
+    best, chosen = 0., None
+    for card in layout.cap + layout.main:
+        p = card.vertices/layout.radius
+        lo, hi = p.min(0), p.max(0)
+        if (len(p) < 16 or lo[0] > -.72 or hi[0] < .72 or
+                lo[2] < -.12 or hi[2] < .95 or hi[1]-lo[1] > 1.15):
+            continue
+        theta = np.arctan2(p[:, 0], p[:, 2]-.30)
+        # Verify that the strip arches down on both sides, and has a
+        # bounded front-to-back thickness at each occupied latitude.
+        slices = [p[np.abs(theta-t)<.16] for t in np.linspace(-1.35, 1.35, 11)]
+        if any(not len(section) for section in slices):
+            continue
+        width = np.median([np.ptp(np.percentile(section[:,1],[10,90])) for section in slices])
+        if width > .40 or max(slices[0][:,2].min(), slices[-1][:,2].min()) > .68:
+            continue
+        score = np.ptp(p[:,0])/(.2+width)
+        if score > best:
+            chosen, best = p, score
+    return chosen
+
+
+def fitted_paths(layout, panel, width, outset):
+    """One continuous band from ear to ear; embed the two ends in the shell."""
+    r = layout.radius
+    axes = fit_dome(layout)/r
+    u = panel.copy()
+    u[:, 2] -= .30
+    theta = np.arctan2(u[:,0]/axes[0], u[:,2]/axes[2])
+    a = np.linspace(*np.percentile(theta, [.5,99.5]), 101)
+    kernel = np.exp(-.5*((a[:,None]-theta[None,:])/.115)**2)
+    y = (kernel@u[:,1])/kernel.sum(1)
+    y = np.clip(y, -.8*axes[1], .65*axes[1])
+    transverse = np.sqrt(1-(y/axes[1])**2)
+    surface = np.column_stack([axes[0]*np.sin(a)*transverse,y,axes[2]*np.cos(a)*transverse])
+    normal = _unit(surface/(axes**2))
+    # Lift over nearby lock surfaces, instead of burying the plait in bangs.
+    cloud = np.vstack([c.vertices for c in layout.main])/r
+    cloud[:,2] -= .30
+    lift = np.zeros(len(surface))
+    for i,(pt,n) in enumerate(zip(surface, normal)):
+        delta = cloud - pt
+        h = delta@n
+        near = (np.linalg.norm(delta-h[:,None]*n,axis=1) < .17) & (np.abs(h) < .18)
+        if near.any():
+            lift[i]=max(0., np.percentile(h[near], 86))
+    for _ in range(12):
+        lift[1:-1] = .25*(lift[:-2]+2*lift[1:-1]+lift[2:])
+    t = np.linspace(0.,1.,len(a))
+    ends = smooth(np.minimum(t,1-t)/.095)
+    offset = .63*lift + outset/r + width/r*(.145 - .45*(1-ends))
+    path = surface+offset[:,None]*normal
+    path[:,2] += .30
+    return [path*r]
+
+
+def braid_paths(layout, mode, guides, width, outset):
+    if mode == "OFF":
+        return []
+    if mode == "CURVE":
+        if not guides:
+            raise ValueError("Provide one or more open braid guides.")
+        return guides
+    if not layout.full_head:
+        return []
+    panel = band_panel(layout)
+    return fitted_paths(layout, panel, width, outset) if panel is not None else []
+
+
+def _transport(path, origin):
+    tangent = _unit(np.gradient(path,axis=0))
+    side = np.empty_like(path)
+    n = path[0]-origin
+    if np.linalg.norm(np.cross(tangent[0],n)) < 1.e-6:
+        n = np.eye(3)[np.argmin(abs(tangent[0]))]
+    side[0] = _unit(np.cross(tangent[0],n))
+    for i in range(1,len(path)):
+        v = side[i-1]-tangent[i]*np.dot(tangent[i],side[i-1])
+        if np.linalg.norm(v)<1.e-6 or np.dot(tangent[i],tangent[i-1]) < .3:
+            raise ValueError("Braid guide turns too sharply. Smooth or widen the bend.")
+        side[i] = _unit(v)
+    return side, np.cross(side, tangent)
+
+
+def weave(paths, *, width, pitch, per_path, seed, head_radius):
+    """Three distinct bundles follow a figure-eight with over/under crossings."""
+    if per_path < 3 or width <= 0 or pitch <= 0 or not paths:
+        raise ValueError("Braid needs positive width, pitch, three fibres and an open path.")
+    lengths = [np.linalg.norm(np.diff(path,axis=0),axis=1).sum() for path in paths]
+    if min(lengths) < 2.*width:
+        raise ValueError("Braid guide is too short for this width.")
+    pitch = max(pitch, 2.05*width)
+    cycles = np.clip(np.asarray(lengths)/pitch, 1., 16.)
+    steps = int(np.ceil(cycles.max()*24))+1
+    t = np.linspace(0., 1., steps)[None,:]
+    rng = np.random.default_rng(seed)
+    bunch = np.arange(per_path) % 3
+    positions, tones, widths, labels = [], [], [], []
+    taper = .48+.52*smooth(np.minimum(t,1-t)/.09)
+    for i, guide in enumerate(paths):
+        path = resample(guide, steps)
+        side, normal = _transport(path,np.array([0.,0.,.30*head_radius]))
+        # Preserve individual fibres within a bundle, including at crossovers.
+        phase = 2*np.pi*(cycles[i]*t + bunch[:,None]/3)
+        radius = np.sqrt(rng.random((per_path,1)))
+        angle = rng.uniform(0.,2*np.pi,(per_path,1)) + 1.7*t
+        spread = radius*(.218 + .010*np.sin(phase*2))
+        x = .282*np.sin(phase) + spread*np.cos(angle)
+        z = .16*np.sin(phase*2) + .72*spread*np.sin(angle)
+        locations = path + (width*taper)[...,None]*(x[...,None]*side+z[...,None]*normal)
+        positions.append(locations)
+        tones.append(rng.uniform(.68,1.06,(per_path,1))*(.86+.14*np.cos(2*phase)))
+        widths.append(taper*rng.uniform(.75,1.16,(per_path,1)))
+        labels.append(bunch+3*i)
+    return dict(positions=np.vstack(positions), tone=np.vstack(tones), width=np.vstack(widths),
+                bundle_id=np.concatenate(labels).astype(np.int32), cycles=cycles)
