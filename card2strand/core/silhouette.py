@@ -1,0 +1,154 @@
+"""Gather tied locks and redistribute loose length across thin rear corridors."""
+import numpy as np
+
+
+def smooth(t):
+    t = np.clip(t, 0., 1.)
+    return t*t*(3-2*t)
+
+
+def tail_groups(p):
+    """Find concentrations of long trajectories issuing from a small elevated tie.
+
+    Coordinates are head radii. A narrow group must also project beyond the
+    skull. This avoids contracting straight hair that shares a top parting.
+    """
+    long = (np.linalg.norm(np.diff(p, axis=1), axis=2).sum(1) > 1.85)
+    root = p[:, 0]
+    out = np.linalg.norm(p[..., :2], axis=2)
+    outer = (out.max(1) > 1.48) & (root[:, 2] > -.30) & long
+    seeds = outer & (out[:, 0] > .78) & (out[:, 0] < 1.7) & (root[:, 1] > -.28)
+    minimum = max(8, int(.12 * len(p)))
+    groups = []
+    for _ in range(4):
+        if seeds.sum() < minimum:
+            break
+        # Locate modes by a small voxel vote, then refine in continuous space.
+        cells, freq = np.unique(np.floor(root[seeds]/.25), axis=0, return_counts=True)
+        center = (cells[freq.argmax()] + .5)*.25
+        for _ in range(3):
+            distance = np.linalg.norm(root-center, axis=1)
+            nearby = seeds & (distance < .37)
+            if not nearby.any():
+                break
+            center = np.median(root[nearby], axis=0)
+        seeds &= distance > .50
+        if nearby.sum() < minimum:
+            continue
+        radial = center[:2] / max(.1, np.linalg.norm(center[:2]))
+        depth = p[..., :2] @ radial
+        if np.median(depth[nearby].max(1)) < 1.62:
+            continue
+        tied = outer & (distance < .70) & (depth.max(1) > 1.40)
+        # A few supporting panels begin farther along the same path.
+        spine = np.median(p[tied], axis=0) if tied.any() else None
+        if spine is None:
+            continue
+        near = np.full(len(p), np.inf)
+        for knot in spine[:max(2,len(spine)//2)]:
+            near = np.minimum(near, np.linalg.norm(root-knot, axis=1))
+        tied |= outer & (near < .52) & (depth[:, 0] > 1.15)
+        groups.append(np.flatnonzero(tied))
+        outer &= ~tied
+        seeds &= ~tied
+    return groups
+
+
+def gather(p, strength, rng):
+    """Move bundles towards a rolling median spine in the local cross-section."""
+    spine = np.median(p, axis=0)
+    for _ in range(2):
+        spine[1:-1] = .25*(spine[:-2]+2*spine[1:-1]+spine[2:])
+    axis = np.gradient(spine, axis=0)
+    axis /= np.maximum(np.linalg.norm(axis, axis=1, keepdims=True), 1.e-7)
+    # Find a longitudinal correspondence with the spine. Near a curled tip
+    # do not collapse curls by matching directly to a single terminal point.
+    distance = np.linalg.norm(np.diff(spine, axis=0), axis=1)
+    arc = np.r_[0., np.cumsum(distance)]
+    offset = p-spine
+    along = (offset*axis).sum(2)
+    arc_p = np.clip(arc+.7*along, 0., arc[-1])
+    target = np.stack([np.interp(arc_p, arc, col) for col in spine.T], axis=2)
+    t = np.linspace(0., 1., p.shape[1])[None, :]
+    delta = target-p
+    delta -= .70*(delta*axis).sum(2, keepdims=True)*axis
+    # Fill the inside of broad groups with a minority of more strongly
+    # gathered hairs while keeping their original card-level sweep.
+    mix = rng.random((len(p), 1))
+    weight = (.035 + 1.08*mix**3)*strength
+    # A free taper preserves the rolled ends, and the tie is undisturbed.
+    weight = weight*smooth((t-.06)/.31)*(1-.39*smooth((t-.82)/.18))
+    change = delta*weight[..., None]
+    for _ in range(3):
+        change[:, 1:-1] = .25*(change[:, :-2]+2*change[:, 1:-1]+change[:, 2:])
+    return p+change
+
+
+def _transport(x, z, weights, sigma=.145):
+    """Monotone mass transport from a rear histogram to its smoothed density."""
+    bins = np.linspace(-2.5, 2.5, 221)
+    levels = np.linspace(-3.4, 1.6, 51)
+    density, _, _ = np.histogram2d(z, x, bins=(levels, bins), weights=weights)
+    for _ in range(3):
+        d = np.pad(density, ((1,1),(0,0)), mode='edge')
+        density = (d[:-2]+2*d[1:-1]+d[2:])*.25
+    dx = bins[1]-bins[0]
+    k = np.arange(-24, 25)*dx
+    kernel = np.exp(-.5*(k/sigma)**2)
+    kernel /= kernel.sum()
+    shift = np.zeros_like(density)
+    centers = bins[:-1] + dx/2
+    for i, row in enumerate(density):
+        if row.sum() < 8:
+            continue
+        target = np.convolve(row, kernel, mode="same")
+        c = row.cumsum()-.5*row
+        gc = target.cumsum()-.5*target
+        shift[i] = np.interp(c, gc, centers)-centers
+        # Do not grow the outer silhouette just to close an interior gap.
+        shift[i] *= smooth(np.minimum(c,c[-1]-c)/(.11*row.sum()))
+    for _ in range(2):
+        shift[1:-1] = (shift[:-2]+2*shift[1:-1]+shift[2:])*.25
+    ix = np.clip((x-centers[0])/dx,0.,len(centers)-1.001)
+    iz = np.clip((z-levels[0])/(levels[1]-levels[0])-.5,0.,len(shift)-1.001)
+    i,j = ix.astype(int),iz.astype(int)
+    def sample(row):
+        return (1-(ix-i))*shift[row,i]+(ix-i)*shift[row,i+1]
+    return np.clip(sample(j)*(1-(iz-j))+sample(j+1)*(iz-j), -.14, .14)
+
+
+def fill_gaps(p, strength, rng):
+    """Spread neighbouring curves into underpopulated rear columns, by height."""
+    x,y,z = p.transpose(2,0,1)
+    visible = smooth((y-.30)/.52)*smooth((1.2-z)/.68)*smooth((z+2.9)/1.7)
+    step = np.abs(np.gradient(z, axis=1))
+    move = _transport(x.ravel(), z.ravel(), (visible*step).ravel()).reshape(x.shape)
+    # Where the input contains no samples at all, transport alone can
+    # leave a discrete jump. Feather the interior with coherent sub-locks.
+    t = np.linspace(0., 1., p.shape[1])
+    inner = smooth((1.18-np.abs(x))/.60)
+    spread = np.clip(rng.normal(size=(len(p),1)), -2., 2.)
+    move += inner * spread * .038 * np.sin(1.8*t + rng.uniform(0.,np.pi,(len(p),1)))
+    move *= visible * smooth(t/.22)
+    for _ in range(2):
+        move[:, 1:-1] = .25*(move[:, :-2]+2*move[:, 1:-1]+move[:, 2:])
+    q = p.copy()
+    q[..., 0] += move*strength
+    return q
+
+
+def shape_back(points, mask, radius, *, gather_strength, gap_strength, seed):
+    ids = np.flatnonzero(mask)
+    p = points[ids]/radius
+    groups = tail_groups(p)
+    free = np.ones(len(p), bool)
+    rng = np.random.default_rng(seed)
+    for group in groups:
+        free[group] = False
+        if gather_strength:
+            p[group] = gather(p[group], gather_strength, rng)
+    if gap_strength and free.sum() > 8:
+        p[free] = fill_gaps(p[free], gap_strength, rng)
+    result = points.copy()
+    result[ids, 1:] = p[:, 1:]*radius
+    return result, ids[~free]
