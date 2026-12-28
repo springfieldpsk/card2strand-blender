@@ -97,3 +97,111 @@ def comb_dome(layout, *, count, steps, seed, parting=0., loft=0.):
     width = (.95 + .16*rand()) * (.24 + .76*np.minimum(t*6, 1)) * (1-.88*t**4)
     return dict(positions=p, support=support, ids=ids, width=width, tone=tone,
                 local=(p - support[0]) @ frame(support).T, radii=radii)
+
+
+def splice_roots(crown, points, radius, strength, seed, blocked=None):
+    """Replace a share of meridians with fibres that continue real root tangents.
+
+    Sweep backwards from the hairline in ellipsoid coordinates. Blend down
+    onto the first portion of each traced lock and bury both ends. Return
+    the source ids for the transition colour, without changing main roots.
+    """
+    rng = np.random.default_rng(seed)
+    count, steps = crown["width"].shape
+    amount = round(count*.34*strength)
+    if not amount:
+        return None
+    origin = np.array([0., 0., .30*radius])
+    axes = crown["radii"]
+    a = (points[:,0]-origin)/axes
+    b = (points[:,max(1,steps//9)]-origin)/axes
+    depth = np.linalg.norm(a, axis=1)
+    n = a/np.maximum(depth[:,None], 1.e-8)
+    tangent = a-b
+    tangent -= n*(n*tangent).sum(1, keepdims=True)
+    length = np.linalg.norm(tangent, axis=1)
+    tangent /= np.maximum(length[:,None], 1.e-8)
+    valid = ((depth > .91) & (depth < 1.14) & (n[:,2] > .48) &
+             (n[:,1] < .31) & (length > .026) & (tangent[:,2] > -.28))
+    candidates = np.flatnonzero(valid)
+    if not len(candidates):
+        return None
+    take = rng.choice(candidates, size=amount, replace=True)
+    # Prefer to replace existing dome fibres crossing an accessory. Keep
+    # the old meridian if the proposed continuation would also intersect.
+    priority = rng.random(count)
+    if blocked is not None:
+        # Removing a complete run of neighbouring meridians would punch
+        # a horizontal slit under the band. Tuck those fibres into an
+        # adjacent shell first; only give up the unresolved ones.
+        meridians = crown["positions"]
+        hit = np.flatnonzero(blocked(meridians))
+        for offset in (-.021, .021, -.042, .042, -.064, .064, -.088):
+            if not len(hit):
+                break
+            q = meridians[hit]
+            normal = (q-origin)/axes**2
+            normal /= np.maximum(np.linalg.norm(normal, axis=2, keepdims=True), 1.e-8)
+            trial = q + radius*offset*normal
+            bad = blocked(trial)
+            keep = hit[~bad]
+            meridians[keep] = trial[~bad]
+            sup = crown["support"]
+            crown["local"][keep] = (trial[~bad]-sup[0]) @ frame(sup).T
+            hit = hit[bad]
+        priority[hit] += 1.
+    dest = np.argsort(-priority)[:amount]
+    normal, direction = n[take], tangent[take]
+    sideways = np.cross(normal,direction)
+    t = np.linspace(0.,1.,steps)[None,:]
+    pivot = rng.uniform(.49,.67,(amount,1))
+    u = (pivot-t)/pivot
+    angle = u*rng.uniform(.54,.97,(amount,1))
+    # Backtracking a swept bang in a straight line crosses the parting.
+    # Follow the root tangent only locally, then turn onto the crown flow.
+    meridian = np.array([0.,1.,0.])-normal*normal[:,1:2]
+    meridian /= np.maximum(np.linalg.norm(meridian,axis=1,keepdims=True),1.e-8)
+    turn = .095*np.tanh(np.maximum(angle,0.)/.095)
+    arc_step = np.minimum(angle,0.)+turn
+    walk = arc_step[...,None]*direction[:,None]+(angle-arc_step)[...,None]*meridian[:,None]
+    theta = np.linalg.norm(walk,axis=2,keepdims=True)
+    geodesic = np.cos(theta)*normal[:,None] + np.sinc(theta/np.pi)*walk
+    # Smoothly reconcile unequal depths across overlapped strips. Gradually
+    # tuck the loose end away before a wisp can cut across the face.
+    lift = rng.uniform(-.006,.006,(amount,1))
+    h = (.981 + lift + (depth[take,None]-.994)*np.exp(-15*u*u)
+         - .058*np.maximum(u,0.)**3 - .095*np.minimum(u,0.)**2)
+    splay = rng.normal(0.,.011,(amount,1))*np.sin(np.pi*t)
+    arc = geodesic*h[...,None]+sideways[:,None]*splay[...,None]
+    # Blend the forward end onto the lock actual path. Match the lengths
+    # directly rather than extending the arc into the eyebrow region.
+    q = (points[take]-origin)/axes
+    distance = np.cumsum(np.linalg.norm(np.diff(q,axis=1),axis=2), axis=1)
+    distance = np.column_stack([np.zeros(amount),distance])
+    after = np.clip((t-pivot)/(1-pivot),0.,1.)
+    requested = np.minimum(distance[:,-1:], np.maximum(-angle,0.))
+    # Interpolate segments using per-path offsets for a single search.
+    gap = distance[:,-1].max()+1.
+    start = np.arange(amount)[:,None]*gap
+    i = np.searchsorted((distance+start).ravel(),requested+start,side="right")-1
+    i = np.clip(i-np.arange(amount)[:,None]*steps,0,steps-2)
+    rows = np.arange(amount)[:,None]
+    f = (requested-distance[rows,i])/np.maximum(distance[rows,i+1]-distance[rows,i],1.e-8)
+    strand = q[rows,i]+f[...,None]*(q[rows,i+1]-q[rows,i])
+    follow = .88*after**2*(3-2*after)
+    path = (arc*(1-follow[...,None])+strand*follow[...,None])*axes+origin
+    for _ in range(3):
+        path[:,1:-1] = .25*(path[:,:-2]+2*path[:,1:-1]+path[:,2:])
+    d = np.diff(path,axis=1)
+    scale = np.linalg.norm(d,axis=2)
+    unit = d/np.maximum(scale[...,None],1.e-10)
+    ok = (scale.min(1) > .00012) & ((unit[:,1:]*unit[:,:-1]).sum(2).min(1) > .6)
+    if blocked is not None:
+        ok &= ~blocked(path)
+    dest,take = dest[:ok.sum()],take[ok]
+    crown["positions"][dest] = path[ok]
+    crown["width"][dest] = (.18+.75*np.sin(np.pi*t)**.65)*rng.uniform(.82,1.08,(len(dest),1))
+    crown["tone"][dest] = (.67+.25*t)*rng.uniform(.8,1.14,(len(dest),1))
+    sup = crown["support"]
+    crown["local"][dest] = (path[ok]-sup[0]) @ frame(sup).T
+    return dest,take
