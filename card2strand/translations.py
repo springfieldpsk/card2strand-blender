@@ -3,6 +3,8 @@
 _LABELS = {
     "Crown & Long Hair": "发冠、后发与编发",
     "Blend Crown Roots": "发冠衔接",
+    "Ponytail Gathering": "马尾收拢",
+    "Close Rear Gaps": "后发补缝",
     "Guides & Bind Clearance": "引导线与绑定避让",
     "Guides": "引导方式",
     "From Locks": "按发束自动生成",

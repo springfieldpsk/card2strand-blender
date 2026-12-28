@@ -130,6 +130,8 @@ class CARD2STRAND_PT_main(bpy.types.Panel):
             col = box.column(align=True)
             if settings.generate_crown:
                 col.prop(settings, "crown_blend")
+            for key in ("tail_gather", "rear_fill"):
+                col.prop(settings, key)
             box = layout.box()
             box.label(text="Guides & Bind Clearance", icon="CURVE_DATA")
             col = box.column(align=True)

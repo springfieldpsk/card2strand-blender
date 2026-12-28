@@ -10,10 +10,11 @@ import numpy as np
 from ..core.color_sampling import bilinear_sample_image
 from ..core.fringe_layers import FringeLayers, layer_fringe
 from ..core.crown import comb_dome, frame, splice_roots
+from ..core.silhouette import shape_back
 from ..core.guides import comb, limit_bends
 from .clearance import avoid, colliders
 from .guide_curves import read_guides
-from ..core.regions import CROWN, REGIONS, trace_regions
+from ..core.regions import BACK, CROWN, REGIONS, trace_regions
 from ..core.strand_volume import StrandVolume, project_volume, volume_offsets
 from .curves_builder import create_hair_curves_object, remove_output
 from .surface_follow import attach_surface_follow
@@ -153,6 +154,15 @@ def _groom(obj, points, axes, trace, locks, settings, center, rotation, radius, 
         guides = read_guides(settings.guide_object, center, rotation)
     strength = settings.guide_strength if settings.guide_mode != "OFF" else 0.
     guided = comb(base, locks.bundle_id, strength, guides, .001*settings.guide_radius_mm)
+    if settings.tail_gather or settings.rear_fill:
+        guided, gathered = shape_back(
+            guided, trace["regions"][:n] == BACK, radius, gather_strength=settings.tail_gather,
+            gap_strength=settings.rear_fill, seed=settings.seed+29)
+        groups = np.zeros(len(points), np.int32)
+        if settings.tail_gather:
+            groups[gathered] = 1
+        _write(obj.data, "tail_group", groups, "CURVE")
+        obj["c2s_tail"] = int(groups.sum())
     clear = avoid(guided, trace["strand_radii"][:n], radius, .001*settings.collider_clearance_mm,
                   *obstacles, radius*settings.collision_ceiling)
     solved = limit_bends(base, clear)
@@ -192,7 +202,7 @@ def _bind(obj, source, trace, locks, layers, fuzz, settings, center, rotation, r
         _write(data, "hair_tone", trace["tone"])
     for name in ("lift", "drift", "ext"):
         _write(data, name, np.zeros_like(trace["edge_t"]))
-    groom = settings.guide_mode != "OFF" or any(obstacles)
+    groom = settings.guide_mode != "OFF" or any(obstacles) or settings.tail_gather or settings.rear_fill
     if groom:
         data.attributes.new("groom_delta", "FLOAT_VECTOR", "POINT")
     axes = attach_surface_follow(obj, source)
