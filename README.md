@@ -1,6 +1,19 @@
-# Card2Strand Hair Generator 2.2
+# Card2Strand Hair Generator 2.3
 
 把带 UV 的头发面片生成为 Blender 原生毛发曲线（`CURVES`），发片弯曲时整束发丝随之运动。默认使用 **Next Gen**，也保留 1.x 的 **Classic** 静态生成器。插件只用 Blender 自带的 Python、NumPy 和 mathutils，不需要联网、外部角色工程或独立解算器。
+
+## 2.3 发冠、后发与编发
+
+在 **Next Gen → 发冠、后发与编发** 面板调整，回静息帧点击「生成并绑定」。头部中心参照的局部 +Z 向上、−Y 向前。算法基于几何和归一化尺度，使用估计半径或手动指定的头部半径。
+
+- **发冠衔接**　从上部主发的初始切线反推贴合颅顶的弧线，再沿原束的起始段收细。过渡丝从原发冠配额里分配，发根采色和发冠颜色渐变。使用碰撞体时，优先尝试沿表面法向微调与头饰相交的补发。完整头部且启用发冠时生效。
+- **马尾收拢**　从较密的发根簇和向头外伸展的长路径识别扎点。对各组独立估计中轴，按不同强度将内层向轴心收拢，保留松散的外层卷梢。数值过大会缩小外轮廓。未检测到扎点的后发不收拢。
+- **后发补缝**　沿高度统计散发的横向密度，将邻近发丝引向稀疏区，随高度平滑偏移并锁定发根。保留主发数量和原始三角面绑定。造型需要保留刻意分束时可降低强度。
+- **独立编发**　「自动识别跨顶发带」查找从一侧鬓角跨过颅顶延伸到另一侧的窄拱形发片。检测不到时不加编发。发带和发箍可能混淆，可关闭自动识别，或使用「曲线物体」指定自己的开放 Poly / Bézier 路径。每条样条生成一条三股辫，路径提供中心线，宽度和周期以头部半径为单位。周期过短时会自动放宽以避免打结，最多 16 个完整周期。发带外移只影响自动路径。
+- **编辑和导出**　编发为主发下单独的原生 CURVES 子物体，名称以「• Braid」结尾，使用独立材质，支持单独隐藏。更新主发材质时也会更新编发。导出 Alembic 时分别选择主发与编发，写入不同文件。默认每条辫子 2,700 根发丝，检查当前帧穿插时第四列显示编发命中数量。更改路径需重新生成。替换主发时也会替换其生成的编发，手工编辑前请先复制并解除父级。
+- **绑定范围**　发冠、过渡丝和编发跟随上部的三个支点。手工路径适合头部刚性编发，垂落长辫需要另行绑定或解算。碰撞检查只测量当前帧，无法保证任意动作和发饰组合都没有交叉。
+
+关闭独立编发并把发冠衔接、马尾收拢、后发补缝设为 0 可沿用 2.2 的处理。
 
 ## 2.2 引导线、碰撞避让与发色校准
 
@@ -30,7 +43,7 @@
 
 本版在 Windows 的 **Blender 5.3.1 / Cycles** 实测。扩展清单沿用 4.2 最低版本，旧版 Blender 尚未逐版验证。
 
-1. 在 Blender 的 **编辑 → 偏好设置 → 获取扩展** 右上角菜单中选择 **从磁盘安装**（Install from Disk），选择 `card2strand-2.2.0-ext.zip` 并启用。用旧式插件目录时，改用 `card2strand-2.2.0-legacy.zip`。两种包只需安装一种。
+1. 在 Blender 的 **编辑 → 偏好设置 → 获取扩展** 右上角菜单中选择 **从磁盘安装**（Install from Disk），选择 `card2strand-2.3.0-ext.zip` 并启用。用旧式插件目录时，改用 `card2strand-2.3.0-legacy.zip`。两种包只需安装一种。
 2. 打开随发行版单独提供的 `card2strand-demo.blend`，播放第 1–49 帧。九张发片通过形态键驱动 5,000 根曲线。按 F12 查看 Cycles 材质。示例已内嵌颜色贴图，可以在禁用自动脚本的环境中播放。
 3. 回到第 1 帧，在 3D 视图按 **N → Card2Strand**。切换到物体模式，调整「每束发丝数」「发束弯曲」「束内散开」，点击 **生成并绑定**。点击 **成品 5 万** 只会改密度和采样数，再点一次 **生成并绑定** 才会更新曲线。
 4. 也可以直接打开 `card2strand-preview.png` 看静帧，或播放 `card2strand-motion.mp4` 看 48 帧渲染。演示文件与预览独立于安装 ZIP，源码用户可以运行下方示例构建命令生成工程与静帧。
@@ -59,7 +72,7 @@
 
 绑定基于**当前评估态的顶点序号**。骨骼、形态键和保持拓扑的缓存可用。请保持细分修改器的视图和渲染级别一致。更换网格、重排点面、改变细分级别以后需要回静息姿态重建。检查绑定会验证拓扑指纹、发根锚点误差、最短段长及大于 90° 的反折。该检查只覆盖当前帧。
 
-Next Gen 适用于开放条带。封闭环路、缺少稳定横向坐标的整块发帽，以及自交严重的 UV 需要预处理。没有内置角色专属修形、三股编发、眉眼遮罩或逐帧服饰碰撞解算。动画运动来自源发片。需要无 UV 的静态生成、头皮吸附或初始碰撞体推离时使用 Classic。
+Next Gen 适用于开放条带。封闭环路、缺少稳定横向坐标的整块发帽，以及自交严重的 UV 需要预处理。没有内置角色专属修形、眉眼遮罩或逐帧服饰碰撞解算。动画运动来自源发片。需要无 UV 的静态生成、头皮吸附或初始碰撞体推离时使用 Classic。
 
 ## Classic 模式
 
@@ -78,7 +91,8 @@ Next Gen 适用于开放条带。封闭环路、缺少稳定横向坐标的整�
 | `hair_albedo` | POINT | 校准用的线性颜色，原始 `hair_color` 保留 |
 | `bundle_id`, `fringe_layer` | CURVE | 二级束编号与刘海层，非刘海为 −1 |
 | `fuzz`, `hair_tone` | POINT | 散丝柔影权重，以及使用备用颜色时的明暗倍率 |
-| `hair_region` | CURVE | 0 后发，1 刘海，2 鬓发，3 挑染预留，4 补发 |
+| `hair_region` | CURVE | 0 后发，1 刘海，2 鬓发，3 挑染预留，4 补发，5 独立编发 |
+| `tail_group`, `crown_bridge` | CURVE | 收拢的马尾和过渡发丝标记，有相应层时写入 |
 | `is_crown`, `crown_coord` | CURVE / POINT | 有发冠时写入补发标记和头顶支点局部坐标。补发的 `card_id`、`bundle_id` 与纹理 UV 为 −1 |
 
 在结果对象的自定义属性中可读出主发数、补发数、五区计数、估计半径与筛除的岛数。Alembic 包含两层评估后的几何。需要分离时，在几何节点里按 `hair_region` 选择曲线。
@@ -90,11 +104,12 @@ Next Gen 适用于开放条带。封闭环路、缺少稳定横向坐标的整�
 ```sh
 python scripts/build_extension.py
 python scripts/build_extension.py --legacy
-blender -b --factory-startup --command extension validate dist/card2strand-2.2.0-ext.zip
+blender -b --factory-startup --command extension validate dist/card2strand-2.3.0-ext.zip
 python -m unittest discover -s tests -p "test_core_*.py"
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P tests/test_blender_live.py
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P tests/test_blender_guides.py
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P tests/test_blender_crown.py
+blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P tests/test_blender_braid.py
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P tests/test_blender_integration.py
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P scripts/build_demo.py
 ```
