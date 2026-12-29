@@ -51,7 +51,61 @@ def fit_dome(layout):
                      np.clip(top, 1.09, 1.46) - .30]) * layout.radius
 
 
-def comb_dome(layout, *, count, steps, seed, parting=0., loft=0.):
+def temple_arc(phi, side, radii, arch, radius):
+    """Angular displacement of the hairline in an ellipsoid cross-section."""
+    if arch is None:
+        # Leave a rounded ear recess and a small point in front of the ear.
+        rim = (.16*np.exp(-((phi+.31)/.21)**2) -
+               .13*np.exp(-((phi-.11)/.23)**2))
+    else:
+        # Project both halves of a detected transverse band onto the side
+        # meridians. Follow its slope from the forehead down to the ear.
+        a = (arch - np.array([0.,0.,.30*radius])) / radii
+        turn = np.arctan2(np.abs(a[:,0]),a[:,2])
+        angle = np.arcsin(np.clip(a[:,1],-1.,1.))
+        order = np.argsort(angle)
+        levels = np.linspace(-.85,.38,80)
+        border = np.interp(levels,angle[order],turn[order])
+        for _ in range(14):
+            border[1:-1] = .25*(border[:-2]+2*border[1:-1]+border[2:])
+        edge = np.interp(phi,levels,border)
+        rim = np.clip(edge+.16-1.53, -.78,.05)
+        rim *= np.clip((.16-phi)/.25,0.,1.)
+    return rim*side**2.8
+
+
+def front_profile(points, radii, radius, theta, phi):
+    """Measure the broad ridge of raised front roots in ellipsoid space."""
+    root = points[:, :max(2, points.shape[1]//4)].reshape(-1,3)
+    q = (root-[0.,0.,.30*radius])/radii
+    rho = np.linalg.norm(q,axis=1)
+    lat = np.arcsin(np.clip(q[:,1]/np.maximum(rho,1.e-9),-1.,1.))
+    lon = np.arctan2(q[:,0],q[:,2])
+    take = (rho>.91)&(rho<1.17)&(lat>-.85)&(lat<-.16)&(np.abs(lon)<1.25)
+    centers = np.linspace(-1.25,1.25,33)
+    height = np.zeros_like(centers)
+    edge = np.full_like(centers,-.52)
+    for j,mid in enumerate(centers):
+        near = take & (np.abs(lon-mid) < .105)
+        if near.sum() < 5:
+            continue
+        # Use only the rear lip of overlapping bangs. The ends below
+        # this patch may be intentionally swept forward or transparent.
+        edge[j] = np.percentile(lat[near],93)
+        patch = near & (lat>edge[j]-.15)
+        height[j] = np.clip(np.percentile(rho[patch],90)-1.,0.,.10)
+    for _ in range(5):
+        for field in (height,edge):
+            field[1:-1] = .25*(field[:-2]+2*field[1:-1]+field[2:])
+    edge = np.interp(theta,centers,edge)
+    height = np.interp(theta,centers,height)
+    falloff = np.clip((1.20-np.abs(theta))/.45,0.,1.)
+    u = phi-edge
+    return height*falloff*np.exp(-np.square((u-.024)/np.where(u<0,.16,.36)))
+
+
+def comb_dome(layout, *, count, steps, seed, parting=0., loft=0.,
+              softness=0., temples=0., band=None, main=None):
     """Stratified meridians with a swept part and feathered ends.
 
     Each lock travels from under the front roots over the fitted dome toward
@@ -70,6 +124,11 @@ def comb_dome(layout, *, count, steps, seed, parting=0., loft=0.):
     wave = np.sin(33*across + 1.8*np.sin(8*across))
     arch = np.sin(t*np.pi)
     start = -.85 + .31*side**1.6 + .065*rand() + .045*wave
+    detail = np.random.default_rng(seed+19)
+    if softness:
+        # Stagger the cut-in over the forehead. Avoid a continuous ridge
+        # of roots and keep their tips inside the front lock envelope.
+        start += softness*(1-side**2)*detail.uniform(-.155,.065,(count,1))
     end = 1.45 + .09*rand() + .035*wave
     phi = start + (end - start)*t
     # Above the ears the hairline is high. Behind them it dives into the
@@ -82,6 +141,10 @@ def comb_dome(layout, *, count, steps, seed, parting=0., loft=0.):
     theta += (parting * (1-side**2) + .055*np.tanh(14*across)) * (1-t)**1.5
     rib = np.sin(98*across + 1.7*wave + 1.2*t)
     theta += (.012*rand() + .012*wave + .046*np.sin(5*across + 4*t))*arch
+    if temples:
+        rim = temple_arc(phi,side,radii,band,layout.radius)
+        feather = detail.uniform(-.095,.075,(count,1))+.035*wave
+        theta += temples*np.sign(across)*(rim + side**9*feather*(1-turn))
     direction = np.stack([np.cos(phi)*np.sin(theta), np.sin(phi),
                           np.cos(phi)*np.cos(theta)], axis=2)
     # The root and the far tip tuck under the main layer, with no loose loops.
@@ -91,15 +154,29 @@ def comb_dome(layout, *, count, steps, seed, parting=0., loft=0.):
     # temple panels. Leave the upper third full to bridge UV seams.
     lower = np.clip((.12-direction[..., 2])/.9, 0., 1.)
     depth -= .064*lower**1.4 + .025*side**10*(1-turn)
+    if softness and main is not None:
+        # Meet raised locks gradually. Slight depth scatter gives the seam
+        # a feathered boundary rather than lifting every fibre equally.
+        ridge = front_profile(main,radii,layout.radius,theta,phi)
+        depth += softness*ridge*detail.uniform(.41,.76,(count,1))
     p = direction * radii * depth[..., None]
     p[:, :, 2] += layout.radius * (.30 - .038 * t**3)
+    if temples:
+        for _ in range(3):
+            scale = .21*temples*side[...,None]**3
+            p[:,1:-1] += scale*(p[:,:-2]+p[:,2:]-2*p[:,1:-1])
     tone = (.72 + .15*rand() + .08*wave + .055*rib) * (.84 + .16*np.minimum(t*6, 1))
     width = (.95 + .16*rand()) * (.24 + .76*np.minimum(t*6, 1)) * (1-.88*t**4)
+    if temples:
+        edge = side**12*(1-turn)
+        width *= 1-.62*temples*edge
+    if softness:
+        tone *= 1+.30*softness*np.exp(-((phi+.48)/.29)**2)*(1-side**2)
     return dict(positions=p, support=support, ids=ids, width=width, tone=tone,
                 local=(p - support[0]) @ frame(support).T, radii=radii)
 
 
-def splice_roots(crown, points, radius, strength, seed, blocked=None):
+def splice_roots(crown, points, radius, strength, seed, blocked=None, softness=0.):
     """Replace a share of meridians with fibres that continue real root tangents.
 
     Sweep backwards from the hairline in ellipsoid coordinates. Blend down
@@ -164,6 +241,15 @@ def splice_roots(crown, points, radius, strength, seed, blocked=None):
     turn = .095*np.tanh(np.maximum(angle,0.)/.095)
     arc_step = np.minimum(angle,0.)+turn
     walk = arc_step[...,None]*direction[:,None]+(angle-arc_step)[...,None]*meridian[:,None]
+    if softness:
+        # Match the orientation of a root already pointing backwards.
+        # A long, progressive turn avoids hooks at transverse partings.
+        alignment = (direction*meridian).sum(1)[:,None]
+        orient = np.where(alignment < -.25, -1., 1.)
+        along = np.minimum(angle,0.)+.32*np.tanh(np.maximum(angle,0.)/.32)
+        sweep = direction[:,None]*along[...,None]
+        sweep += meridian[:,None]*((angle-along)*orient)[...,None]
+        walk += softness*(sweep-walk)
     theta = np.linalg.norm(walk,axis=2,keepdims=True)
     geodesic = np.cos(theta)*normal[:,None] + np.sinc(theta/np.pi)*walk
     # Smoothly reconcile unequal depths across overlapped strips. Gradually
@@ -172,6 +258,12 @@ def splice_roots(crown, points, radius, strength, seed, blocked=None):
     h = (.981 + lift + (depth[take,None]-.994)*np.exp(-15*u*u)
          - .058*np.maximum(u,0.)**3 - .095*np.minimum(u,0.)**2)
     splay = rng.normal(0.,.011,(amount,1))*np.sin(np.pi*t)
+    if softness:
+        # Sink oblique crossings below the shell before they can emerge
+        # above another panel. Fade the rest into the traced hairline.
+        oblique = (1-np.abs(alignment))*np.clip(u*4.,0.,1.)
+        h += softness*(.013*np.exp(-24*u*u)-.052*oblique - .008*np.minimum(1.,np.abs(u)*4.))
+        splay *= 1-.72*softness
     arc = geodesic*h[...,None]+sideways[:,None]*splay[...,None]
     # Blend the forward end onto the lock actual path. Match the lengths
     # directly rather than extending the arc into the eyebrow region.
@@ -192,15 +284,25 @@ def splice_roots(crown, points, radius, strength, seed, blocked=None):
     path = (arc*(1-follow[...,None])+strand*follow[...,None])*axes+origin
     for _ in range(3):
         path[:,1:-1] = .25*(path[:,:-2]+2*path[:,1:-1]+path[:,2:])
+    if softness:
+        for _ in range(6):
+            path[:,1:-1] += .25*softness*(path[:,2:]+path[:,:-2]-2*path[:,1:-1])
     d = np.diff(path,axis=1)
     scale = np.linalg.norm(d,axis=2)
     unit = d/np.maximum(scale[...,None],1.e-10)
     ok = (scale.min(1) > .00012) & ((unit[:,1:]*unit[:,:-1]).sum(2).min(1) > .6)
+    if softness:
+        # Radius of curvature remains comparable across resolutions.
+        turn_rate = np.linalg.norm(unit[:,1:]-unit[:,:-1],axis=2)
+        curvature = 2*radius*turn_rate/(scale[:,1:]+scale[:,:-1])
+        ok &= curvature.max(1) < 8./softness
     if blocked is not None:
         ok &= ~blocked(path)
     dest,take = dest[:ok.sum()],take[ok]
     crown["positions"][dest] = path[ok]
     crown["width"][dest] = (.18+.75*np.sin(np.pi*t)**.65)*rng.uniform(.82,1.08,(len(dest),1))
+    if softness:
+        crown["width"][dest] *= 1-softness*(.32+.58*(2*t-1)**4)
     crown["tone"][dest] = (.67+.25*t)*rng.uniform(.8,1.14,(len(dest),1))
     sup = crown["support"]
     crown["local"][dest] = (path[ok]-sup[0]) @ frame(sup).T
