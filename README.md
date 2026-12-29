@@ -116,4 +116,6 @@ blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P scripts/
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+Copyright (c) 2026 prsk
+
+This project is licensed under the GNU General Public License v3.0 or later (GPL-3.0-or-later) — see [LICENSE](LICENSE).
