@@ -1,6 +1,22 @@
-# Card2Strand Hair Generator 2.3
+# Card2Strand Hair Generator 2.4
 
 把带 UV 的头发面片生成为 Blender 原生毛发曲线（`CURVES`），发片弯曲时整束发丝随之运动。默认使用 **Next Gen**，也保留 1.x 的 **Classic** 静态生成器。插件只用 Blender 自带的 Python、NumPy 和 mathutils，不需要联网、外部角色工程或独立解算器。
+
+## 2.4 发冠前缘、耳上发际线、马尾和编发
+
+在 **Next Gen → 发冠、后发与编发** 面板中调节，回静息帧重新生成。新增参数均为 0 到 1 的无量纲强度，依据原片的局部形状与头部半径生效。先用预览密度找方向，再用最终密度复核。
+
+| 参数 | 默认值 | 调整建议 |
+| --- | --- | --- |
+| 前缘柔化 | 0.95 | 从主发前段的角度和高度测量刘海上沿。发冠局部抬升并错开发根，过渡丝逐渐转向，用曲率抑制短弯丝。发冠盖过高起的刘海时调低。过渡丝仍由「发冠衔接」控制数量。 |
+| 耳上发际线 | 0.90 | 从跨顶发片拟合斜向发际线，普通发冠则留出耳廓凹口。没有依赖命名的耳骨或遮罩。若头饰边缘露出过多可调低。即使关闭编发，也能保留原片的发际走势。 |
+| 马尾蓬松度 | 0.62 | 在识别到的扎点以下，沿各截面的法向平面恢复体积。「马尾收拢」控制向束心填充的程度，蓬松度控制外层卷束的展开。 |
+| 发梢顺势卷曲 | 0.28 | 从末段实际弯曲平面推断卷向，保留直梢和较强的原有回卷。增大时末端的弯曲和长短错落同时加强。 |
+| 编发自然变化 | 0.80 | 三股共享缓变节距，不改变总周期数。调整局部粗细、滚转和外缘散丝，固定种子可重现，改变种子可换一种细节。 |
+
+启用前缘柔化或耳上发际线时，生成器会复查平滑后的补发，对仍穿过所选网格的曲线试探小幅平移。中心线检查无法保证纤维表面完全不擦碰。极端高耸刘海、紧贴饰品和大角度姿势需从侧面、顶部复查。
+
+上述五项设为 0，可沿用 2.3 的处理。
 
 ## 2.3 发冠、后发与编发
 
@@ -13,7 +29,7 @@
 - **编辑和导出**　编发为主发下单独的原生 CURVES 子物体，名称以「• Braid」结尾，使用独立材质，支持单独隐藏。更新主发材质时也会更新编发。导出 Alembic 时分别选择主发与编发，写入不同文件。默认每条辫子 2,700 根发丝，检查当前帧穿插时第四列显示编发命中数量。更改路径需重新生成。替换主发时也会替换其生成的编发，手工编辑前请先复制并解除父级。
 - **绑定范围**　发冠、过渡丝和编发跟随上部的三个支点。手工路径适合头部刚性编发，垂落长辫需要另行绑定或解算。碰撞检查只测量当前帧，无法保证任意动作和发饰组合都没有交叉。
 
-关闭独立编发并把发冠衔接、马尾收拢、后发补缝设为 0 可沿用 2.2 的处理。
+先恢复 2.3 设置，关闭独立编发并把发冠衔接、马尾收拢、后发补缝设为 0 可沿用 2.2 的处理。
 
 ## 2.2 引导线、碰撞避让与发色校准
 
@@ -43,7 +59,7 @@
 
 本版在 Windows 的 **Blender 5.3.1 / Cycles** 实测。扩展清单沿用 4.2 最低版本，旧版 Blender 尚未逐版验证。
 
-1. 在 Blender 的 **编辑 → 偏好设置 → 获取扩展** 右上角菜单中选择 **从磁盘安装**（Install from Disk），选择 `card2strand-2.3.0-ext.zip` 并启用。用旧式插件目录时，改用 `card2strand-2.3.0-legacy.zip`。两种包只需安装一种。
+1. 在 Blender 的 **编辑 → 偏好设置 → 获取扩展** 右上角菜单中选择 **从磁盘安装**（Install from Disk），选择 `card2strand-2.4.0-ext.zip` 并启用。用旧式插件目录时，改用 `card2strand-2.4.0-legacy.zip`。两种包只需安装一种。
 2. 打开随发行版单独提供的 `card2strand-demo.blend`，播放第 1–49 帧。九张发片通过形态键驱动 5,000 根曲线。按 F12 查看 Cycles 材质。示例已内嵌颜色贴图，可以在禁用自动脚本的环境中播放。
 3. 回到第 1 帧，在 3D 视图按 **N → Card2Strand**。切换到物体模式，调整「每束发丝数」「发束弯曲」「束内散开」，点击 **生成并绑定**。点击 **成品 5 万** 只会改密度和采样数，再点一次 **生成并绑定** 才会更新曲线。
 4. 也可以直接打开 `card2strand-preview.png` 看静帧，或播放 `card2strand-motion.mp4` 看 48 帧渲染。演示文件与预览独立于安装 ZIP，源码用户可以运行下方示例构建命令生成工程与静帧。
@@ -104,7 +120,7 @@ Next Gen 适用于开放条带。封闭环路、缺少稳定横向坐标的整�
 ```sh
 python scripts/build_extension.py
 python scripts/build_extension.py --legacy
-blender -b --factory-startup --command extension validate dist/card2strand-2.3.0-ext.zip
+blender -b --factory-startup --command extension validate dist/card2strand-2.4.0-ext.zip
 python -m unittest discover -s tests -p "test_core_*.py"
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P tests/test_blender_live.py
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P tests/test_blender_guides.py
