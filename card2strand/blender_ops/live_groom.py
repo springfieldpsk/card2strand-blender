@@ -334,7 +334,8 @@ def _create_braid(parent, source, layout, center, rotation, trace, settings, col
     if not paths:
         return 0
     woven = weave(paths, width=width, pitch=settings.braid_pitch*layout.radius,
-                  per_path=settings.braid_strands, seed=settings.seed+73, head_radius=layout.radius)
+                  per_path=settings.braid_strands, seed=settings.seed+73, head_radius=layout.radius,
+                  variation=settings.braid_variation)
     p = woven["positions"]
     n, steps = p.shape[:2]
     ids, support = _supports(layout)

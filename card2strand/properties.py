@@ -108,6 +108,7 @@ class Card2StrandSettings(bpy.types.PropertyGroup):
     braid_pitch: FloatProperty(name="Pitch / Head Radius", min=.12, max=2., default=.46)
     braid_outset: FloatProperty(name="Band Offset (mm)", min=-30., max=30., default=0.)
     braid_strands: IntProperty(name="Fibres per Braid", min=30, max=10000, default=2700)
+    braid_variation: FloatProperty(name="Braid Variation", min=0., max=1., default=.80)
     guide_mode: EnumProperty(name="Guides", default="AUTO", items=[
         ("AUTO", "From Locks", "Follow the mean direction of each bundle"),
         ("CURVE", "Curve Object", "Comb with open Poly or Bezier splines at bind time"),

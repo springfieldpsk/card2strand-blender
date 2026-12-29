@@ -7,6 +7,7 @@ _LABELS = {
     "Temple Hairline": "耳上发际线",
     "Ponytail Fullness": "马尾蓬松度",
     "Follow Tip Curl": "发梢顺势卷曲",
+    "Braid Variation": "编发自然变化",
     "Ponytail Gathering": "马尾收拢",
     "Close Rear Gaps": "后发补缝",
     "Separate Braid": "独立编发",
