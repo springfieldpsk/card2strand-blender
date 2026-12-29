@@ -93,6 +93,8 @@ class Card2StrandSettings(bpy.types.PropertyGroup):
         description="Camera-only Kajiya-Kay highlight, zero disables this lobe")
     show_volume_panel: BoolProperty(name="Secondary Locks", default=False)
     crown_blend: FloatProperty(name="Blend Crown Roots", min=0., max=1., default=.85)
+    crown_softness: FloatProperty(name="Feather Crown Edge", min=0., max=1., default=.95)
+    temple_sweep: FloatProperty(name="Temple Hairline", min=0., max=1., default=.90)
     tail_gather: FloatProperty(name="Ponytail Gathering", min=0., max=1., default=.56)
     rear_fill: FloatProperty(name="Close Rear Gaps", min=0., max=1., default=.83)
     braid_mode: EnumProperty(name="Separate Braid", default="AUTO", items=[

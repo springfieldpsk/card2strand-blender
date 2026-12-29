@@ -182,6 +182,37 @@ def _groom(obj, points, axes, trace, locks, settings, center, rotation, radius, 
     return _evaluated(obj)
 
 
+def _clear_crown(obj, points, trace, n, center, rotation, radius, obstacles):
+    """Recheck Blender's polished paths. A constant translation commutes
+    with curve blur and is stored once in the three-anchor crown frame.
+    """
+    p = (points[n:]-center) @ rotation
+    def blocked(q):
+        hit = np.zeros(len(q),bool)
+        for collider in obstacles:
+            if collider:
+                hit |= collider.crossings(q)
+        return hit
+    rows = np.flatnonzero(blocked(p))
+    if not len(rows):
+        return points
+    shift = np.zeros((len(p),3))
+    axes = np.vstack([np.eye(3), -np.eye(3)])
+    for step in (.006, .014, .026, .04):
+        if not len(rows):
+            break
+        trials = p[rows,None]+step*radius*axes[None,:,None]
+        safe = ~blocked(trials.reshape(-1,*p.shape[1:])).reshape(len(rows),-1)
+        ok = safe.any(1)
+        shift[rows[ok]] = step*radius*axes[safe[ok].argmax(1)]
+        rows = rows[~ok]
+    local = trace["crown_coord"]
+    local[n:] += (shift @ frame(trace["crown_support"]).T)[:,None]
+    obj.data.attributes["crown_coord"].data.foreach_set("vector",local.ravel())
+    obj.data.update_tag()
+    return _evaluated(obj)
+
+
 def _bind(obj, source, trace, locks, layers, fuzz, settings, center, rotation, radius, obstacles):
     data = obj.data
     for name in ("edge_a", "edge_b", "face_c", "edge_t", "face_t"):
@@ -227,6 +258,8 @@ def _bind(obj, source, trace, locks, layers, fuzz, settings, center, rotation, r
         actual = _groom(obj, actual, axes, trace, locks, settings, center, rotation, radius, obstacles)
     if not np.array_equal(actual[:, 0], base[:, 0]):
         raise ValueError("Volume displaced the root anchors.")
+    if count and any(obstacles) and (settings.crown_softness or settings.temple_sweep):
+        actual = _clear_crown(obj, actual, trace, n, center, rotation, radius, obstacles)
     # A useful rest preview remains even if the modifier is disabled.
     data.attributes["position"].data.foreach_set("vector", actual.ravel())
     data.update_tag()
@@ -240,8 +273,14 @@ def _bind(obj, source, trace, locks, layers, fuzz, settings, center, rotation, r
 def _append_crown(trace, layout, settings, obstacles):
     count = max(1, round(settings.n_strands * settings.crown_ratio))
     steps = settings.points_per_strand
+    band = None
+    if settings.temple_sweep:
+        paths = braid_paths(layout, "AUTO", None, .20*layout.radius, 0.)
+        band = paths[0] if paths else None
     crown = comb_dome(layout, count=count, steps=steps, seed=settings.seed + 17,
-                      parting=settings.crown_part, loft=.001*settings.crown_loft/layout.radius)
+                      parting=settings.crown_part, loft=.001*settings.crown_loft/layout.radius,
+                      softness=settings.crown_softness, temples=settings.temple_sweep, band=band,
+                      main=trace["positions"])
     def blocked(paths):
         flags = np.zeros(len(paths), bool)
         for collider in obstacles:
@@ -250,10 +289,12 @@ def _append_crown(trace, layout, settings, obstacles):
         return flags
 
     bridge = splice_roots(crown, trace["positions"], layout.radius,
-                          settings.crown_blend, settings.seed+33, blocked if any(obstacles) else None)
+                          settings.crown_blend, settings.seed+33, blocked if any(obstacles) else None,
+                          softness=settings.crown_softness)
     trace["crown_bridge"] = np.zeros(settings.n_strands+count, np.int32)
     if bridge is not None:
         trace["crown_bridge"][settings.n_strands+bridge[0]] = 1
+    trace["crown_support"] = crown["support"]
     trace["crown_coord"] = np.pad(crown["local"].astype("f"),
                                   ((settings.n_strands, 0), (0, 0), (0, 0)))
     for key, index in zip(("edge_a", "edge_b", "face_c"), crown["ids"]):

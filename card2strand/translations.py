@@ -3,6 +3,8 @@
 _LABELS = {
     "Crown & Long Hair": "发冠、后发与编发",
     "Blend Crown Roots": "发冠衔接",
+    "Feather Crown Edge": "前缘柔化",
+    "Temple Hairline": "耳上发际线",
     "Ponytail Gathering": "马尾收拢",
     "Close Rear Gaps": "后发补缝",
     "Separate Braid": "独立编发",
