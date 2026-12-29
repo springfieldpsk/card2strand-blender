@@ -54,7 +54,7 @@ def tail_groups(p):
     return groups
 
 
-def gather(p, strength, rng):
+def gather(p, strength, rng, fullness=0., curl=0.):
     """Move bundles towards a rolling median spine in the local cross-section."""
     spine = np.median(p, axis=0)
     for _ in range(2):
@@ -81,7 +81,55 @@ def gather(p, strength, rng):
     change = delta*weight[..., None]
     for _ in range(3):
         change[:, 1:-1] = .25*(change[:, :-2]+2*change[:, 1:-1]+change[:, 2:])
+    if fullness or curl:
+        change += tail_shape(p+change, target, axis, t, mix, fullness, curl)
     return p+change
+
+
+def tail_shape(p, target, axis, t, mix, fullness, curl):
+    """Inflate the cross-section and continue each lock's existing bend.
+
+    Work on the gathered field, so core fibres keep bridging neighbouring
+    panels. Keep the attachment, rather than scaling world coordinates.
+    """
+    offset = p-target
+    along = (offset*axis).sum(2,keepdims=True)
+    radial = offset-along*axis
+    norm = np.linalg.norm(radial, axis=2, keepdims=True)
+    # Use a soft bound so individual stray locks cannot drive the outline.
+    swell = smooth((t-.075)/.31)*(1-.65*smooth((t-.77)/.23))
+    change = fullness*.38*radial/np.sqrt(1+(norm/1.12)**2)
+    change *= (swell*(1.14-.40*mix))[...,None]
+    if curl:
+        # Measure the bending plane on the distal arc, not the short
+        # staggered terminal segment. Integrate rotated unit directions.
+        def unit(v):
+            return v/np.maximum(np.linalg.norm(v,axis=-1,keepdims=True),1.e-9)
+        m = p.shape[1]-1
+        a,b,c = (max(0,round(m*f)) for f in (.58,.77,.96))
+        incoming = unit(p[:,b]-p[:,a])
+        outgoing = unit(p[:,c]-p[:,b])
+        cross = np.cross(incoming,outgoing)
+        plane = unit(cross)[:,None]
+        turning = np.arccos(np.clip((incoming*outgoing).sum(1),-1.,1.))[:,None]
+        # Let straight tips stay straight and reduce the turn on hooks
+        # already approaching a half circle.
+        power = smooth(turning/.85)*(1-smooth((turning-.95)/.95))
+        ramp = smooth((t[:,1:]-.69)/.31)
+        angle = (curl*.93*power*ramp*(1.15-.30*mix))[...,None]
+        d = np.diff(p,axis=1)
+        parallel = plane*np.sum(d*plane,axis=2,keepdims=True)
+        rotated = (np.cos(angle)-1)*(d-parallel)+np.sin(angle)*np.cross(plane,d)
+        change[:,1:] += np.cumsum(rotated,axis=1)
+        # A shared hook should taper into individual fibres. Stagger the
+        # terminal arc length gently along its tangent, never across the curl.
+        tip = unit(np.sum((d+rotated)[:,-2:],axis=1))
+        variation = np.sin(91.*mix) + .5*np.sin(43.*mix)
+        reach = np.minimum(.16, np.linalg.norm(d[:,-3:],axis=2).sum(1,keepdims=True)*.32)
+        change += (curl*variation*reach*smooth((t-.79)/.21))[...,None]*tip[:,None]
+    for _ in range(2):
+        change[:,1:-1] = .25*(change[:,:-2]+2*change[:,1:-1]+change[:,2:])
+    return change
 
 
 def _transport(x, z, weights, sigma=.145):
@@ -137,7 +185,8 @@ def fill_gaps(p, strength, rng):
     return q
 
 
-def shape_back(points, mask, radius, *, gather_strength, gap_strength, seed):
+def shape_back(points, mask, radius, *, gather_strength, gap_strength, seed,
+               fullness=0., curl=0.):
     ids = np.flatnonzero(mask)
     p = points[ids]/radius
     groups = tail_groups(p)
@@ -145,8 +194,8 @@ def shape_back(points, mask, radius, *, gather_strength, gap_strength, seed):
     rng = np.random.default_rng(seed)
     for group in groups:
         free[group] = False
-        if gather_strength:
-            p[group] = gather(p[group], gather_strength, rng)
+        if gather_strength or fullness or curl:
+            p[group] = gather(p[group], gather_strength, rng, fullness, curl)
     if gap_strength and free.sum() > 8:
         p[free] = fill_gaps(p[free], gap_strength, rng)
     result = points.copy()
