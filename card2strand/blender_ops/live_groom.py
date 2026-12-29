@@ -155,12 +155,13 @@ def _groom(obj, points, axes, trace, locks, settings, center, rotation, radius, 
         guides = read_guides(settings.guide_object, center, rotation)
     strength = settings.guide_strength if settings.guide_mode != "OFF" else 0.
     guided = comb(base, locks.bundle_id, strength, guides, .001*settings.guide_radius_mm)
-    if settings.tail_gather or settings.rear_fill:
+    if settings.tail_gather or settings.rear_fill or settings.tail_fullness or settings.tail_curl:
         guided, gathered = shape_back(
             guided, trace["regions"][:n] == BACK, radius, gather_strength=settings.tail_gather,
-            gap_strength=settings.rear_fill, seed=settings.seed+29)
+            gap_strength=settings.rear_fill, seed=settings.seed+29, fullness=settings.tail_fullness,
+            curl=settings.tail_curl)
         groups = np.zeros(len(points), np.int32)
-        if settings.tail_gather:
+        if settings.tail_gather or settings.tail_fullness or settings.tail_curl:
             groups[gathered] = 1
         _write(obj.data, "tail_group", groups, "CURVE")
         obj["c2s_tail"] = int(groups.sum())
@@ -234,7 +235,8 @@ def _bind(obj, source, trace, locks, layers, fuzz, settings, center, rotation, r
         _write(data, "hair_tone", trace["tone"])
     for name in ("lift", "drift", "ext"):
         _write(data, name, np.zeros_like(trace["edge_t"]))
-    groom = settings.guide_mode != "OFF" or any(obstacles) or settings.tail_gather or settings.rear_fill
+    groom = (settings.guide_mode != "OFF" or any(obstacles) or settings.tail_gather or
+             settings.rear_fill or settings.tail_fullness or settings.tail_curl)
     if groom:
         data.attributes.new("groom_delta", "FLOAT_VECTOR", "POINT")
     axes = attach_surface_follow(obj, source)

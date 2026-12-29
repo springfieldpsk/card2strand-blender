@@ -96,6 +96,8 @@ class Card2StrandSettings(bpy.types.PropertyGroup):
     crown_softness: FloatProperty(name="Feather Crown Edge", min=0., max=1., default=.95)
     temple_sweep: FloatProperty(name="Temple Hairline", min=0., max=1., default=.90)
     tail_gather: FloatProperty(name="Ponytail Gathering", min=0., max=1., default=.56)
+    tail_fullness: FloatProperty(name="Ponytail Fullness", min=0., max=1., default=.62)
+    tail_curl: FloatProperty(name="Follow Tip Curl", min=0., max=1., default=.28)
     rear_fill: FloatProperty(name="Close Rear Gaps", min=0., max=1., default=.83)
     braid_mode: EnumProperty(name="Separate Braid", default="AUTO", items=[
         ("AUTO", "Detect Crown Band", "Look for a distinct arch joining the temples"),

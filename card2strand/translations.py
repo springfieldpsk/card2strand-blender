@@ -5,6 +5,8 @@ _LABELS = {
     "Blend Crown Roots": "发冠衔接",
     "Feather Crown Edge": "前缘柔化",
     "Temple Hairline": "耳上发际线",
+    "Ponytail Fullness": "马尾蓬松度",
+    "Follow Tip Curl": "发梢顺势卷曲",
     "Ponytail Gathering": "马尾收拢",
     "Close Rear Gaps": "后发补缝",
     "Separate Braid": "独立编发",

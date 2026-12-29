@@ -132,7 +132,7 @@ class CARD2STRAND_PT_main(bpy.types.Panel):
                 col.prop(settings, "crown_blend")
                 col.prop(settings, "crown_softness")
                 col.prop(settings, "temple_sweep")
-            for key in ("tail_gather", "rear_fill", "braid_mode"):
+            for key in ("tail_gather", "tail_fullness", "tail_curl", "rear_fill", "braid_mode"):
                 col.prop(settings, key)
             if settings.braid_mode != "OFF":
                 if settings.braid_mode == "CURVE":
