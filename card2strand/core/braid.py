@@ -96,7 +96,16 @@ def _transport(path, origin):
     return side, np.cross(side, tangent)
 
 
-def weave(paths, *, width, pitch, per_path, seed, head_radius):
+def _variation(rng, t, knots):
+    """Bounded, smooth fluctuations with a repeatable seed."""
+    knots = max(3, int(knots))
+    x = t*(knots-1)
+    i = np.minimum(x.astype(int), knots-2)
+    samples = rng.uniform(-1.,1.,knots)
+    return samples[i] + (samples[i+1]-samples[i])*smooth(x-i)
+
+
+def weave(paths, *, width, pitch, per_path, seed, head_radius, variation=0.):
     """Three distinct bundles follow a figure-eight with over/under crossings."""
     if per_path < 3 or width <= 0 or pitch <= 0 or not paths:
         raise ValueError("Braid needs positive width, pitch, three fibres and an open path.")
@@ -108,6 +117,7 @@ def weave(paths, *, width, pitch, per_path, seed, head_radius):
     steps = int(np.ceil(cycles.max()*24))+1
     t = np.linspace(0., 1., steps)[None,:]
     rng = np.random.default_rng(seed)
+    detail = np.random.default_rng(seed+153)
     bunch = np.arange(per_path) % 3
     positions, tones, widths, labels = [], [], [], []
     taper = .48+.52*smooth(np.minimum(t,1-t)/.09)
@@ -115,13 +125,33 @@ def weave(paths, *, width, pitch, per_path, seed, head_radius):
         path = resample(guide, steps)
         side, normal = _transport(path,np.array([0.,0.,.30*head_radius]))
         # Preserve individual fibres within a bundle, including at crossovers.
-        phase = 2*np.pi*(cycles[i]*t + bunch[:,None]/3)
+        distance = t
+        size, roll, loft = 1., 0., 0.
+        if variation:
+            # Share a strictly positive pitch field between the three plies.
+            # Re-normalise the integral so cycle count and endpoints survive.
+            beats = round(2*cycles[i])+1
+            speed = 1.+.37*variation*_variation(detail,t,beats)
+            distance = np.cumsum(speed,axis=1)-speed[:,:1]
+            distance /= distance[:,-1:]
+            size = 1.+.20*variation*_variation(detail,t,beats)
+            roll = .43*variation*_variation(detail,t,beats//2)
+            loft = .055*variation*_variation(detail,t,beats//2)
+        phase = 2*np.pi*(cycles[i]*distance + bunch[:,None]/3)
         radius = np.sqrt(rng.random((per_path,1)))
         angle = rng.uniform(0.,2*np.pi,(per_path,1)) + 1.7*t
         spread = radius*(.218 + .010*np.sin(phase*2))
         x = .282*np.sin(phase) + spread*np.cos(angle)
         z = .16*np.sin(phase*2) + .72*spread*np.sin(angle)
-        locations = path + (width*taper)[...,None]*(x[...,None]*side+z[...,None]*normal)
+        if variation:
+            # Stagger the outer edges and loosen a small halo without
+            # reversing an over/under pass or breaking strand continuity.
+            weight = variation*radius**6
+            drift = detail.uniform(0.,2*np.pi,(per_path,1))
+            x += .065*weight*np.sin(phase*.62+drift)
+            z += .055*weight*np.cos(phase*.62+drift)
+            x,z = x*np.cos(roll)-z*np.sin(roll), z*np.cos(roll)+x*np.sin(roll)+loft
+        locations = path + (width*taper*size)[...,None]*(x[...,None]*side+z[...,None]*normal)
         positions.append(locations)
         tones.append(rng.uniform(.68,1.06,(per_path,1))*(.86+.14*np.cos(2*phase)))
         widths.append(taper*rng.uniform(.75,1.16,(per_path,1)))
