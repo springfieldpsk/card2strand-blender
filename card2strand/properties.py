@@ -91,10 +91,16 @@ class Card2StrandSettings(bpy.types.PropertyGroup):
     fringe_height_mm: FloatProperty(name="Tip Z Range (± mm)", min=1, max=500, default=75)
     window_strength: FloatProperty(name="Window Sheen", min=0, max=2, default=.28,
         description="Camera-only Kajiya-Kay highlight, zero disables this lobe")
+    window_light_obj: PointerProperty(name="Window Light Ref", type=bpy.types.Object,
+        description="Optional light or object defining the Kajiya-Kay window sheen direction")
     show_volume_panel: BoolProperty(name="Secondary Locks", default=False)
     crown_blend: FloatProperty(name="Blend Crown Roots", min=0., max=1., default=.85)
     crown_softness: FloatProperty(name="Feather Crown Edge", min=0., max=1., default=.95)
     temple_sweep: FloatProperty(name="Temple Hairline", min=0., max=1., default=.90)
+    crown_color_match: FloatProperty(name="Match Crown Color", min=0., max=1., default=.85,
+        description="Blend crown and braid color from nearby upper hair roots instead of one global median")
+    crown_part_depth: FloatProperty(name="Parting Depth", min=0., max=1., default=.65,
+        description="Add parting crease depth and keep front transition roots hugged to main locks")
     tail_gather: FloatProperty(name="Ponytail Gathering", min=0., max=1., default=.56)
     tail_fullness: FloatProperty(name="Ponytail Fullness", min=0., max=1., default=.62)
     tail_curl: FloatProperty(name="Follow Tip Curl", min=0., max=1., default=.28)
@@ -109,6 +115,8 @@ class Card2StrandSettings(bpy.types.PropertyGroup):
     braid_outset: FloatProperty(name="Band Offset (mm)", min=-30., max=30., default=0.)
     braid_strands: IntProperty(name="Fibres per Braid", min=30, max=10000, default=2700)
     braid_variation: FloatProperty(name="Braid Variation", min=0., max=1., default=.80)
+    braid_taper_stagger: FloatProperty(name="Taper Braid Ends", min=0., max=1., default=.75,
+        description="Stagger and tuck braid fibre ends into the hair shell")
     guide_mode: EnumProperty(name="Guides", default="AUTO", items=[
         ("AUTO", "From Locks", "Follow the mean direction of each bundle"),
         ("CURVE", "Curve Object", "Comb with open Poly or Bezier splines at bind time"),

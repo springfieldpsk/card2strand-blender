@@ -132,6 +132,8 @@ class CARD2STRAND_PT_main(bpy.types.Panel):
                 col.prop(settings, "crown_blend")
                 col.prop(settings, "crown_softness")
                 col.prop(settings, "temple_sweep")
+                col.prop(settings, "crown_color_match")
+                col.prop(settings, "crown_part_depth")
             for key in ("tail_gather", "tail_fullness", "tail_curl", "rear_fill", "braid_mode"):
                 col.prop(settings, key)
             if settings.braid_mode != "OFF":
@@ -139,7 +141,7 @@ class CARD2STRAND_PT_main(bpy.types.Panel):
                     col.prop(settings, "braid_object")
                 else:
                     col.prop(settings, "braid_outset")
-                for key in ("braid_width", "braid_pitch", "braid_variation", "braid_strands"):
+                for key in ("braid_width", "braid_pitch", "braid_variation", "braid_taper_stagger", "braid_strands"):
                     col.prop(settings, key)
             box = layout.box()
             box.label(text="Guides & Bind Clearance", icon="CURVE_DATA")
@@ -185,6 +187,8 @@ class CARD2STRAND_PT_main(bpy.types.Panel):
                     col.prop(settings, "color_ev")
                     col.prop(settings, "color_saturation")
                     col.prop(settings, "window_strength")
+                    if settings.window_strength > 0:
+                        col.prop(settings, "window_light_obj")
                 col.prop(settings, "mat_root_darkening")
                 col.prop(settings, "mat_backlit_translucency")
             box.operator("card2strand.build_material", icon="MATERIAL")

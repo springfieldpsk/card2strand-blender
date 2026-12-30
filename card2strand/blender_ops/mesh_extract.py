@@ -36,6 +36,8 @@ def extract_hair_mesh_world(
     try:
         mat_world = (eval_owner or obj).matrix_world
         mat_nrm = mat_world.to_3x3().inverted_safe().transposed()
+        # Reflections reverse winding, while inverse-transpose normals stay outward.
+        flip_winding = mat_world.determinant() < 0.0
 
         if not mesh.polygons:
             raise ValueError("Source mesh has no faces.")
@@ -98,7 +100,10 @@ def extract_hair_mesh_world(
                         h_uvs.append((uv.x, uv.y))
                 corners.append(idx)
 
-            h_tris.append((corners[0], corners[1], corners[2]))
+            if flip_winding:
+                h_tris.append((corners[0], corners[2], corners[1]))
+            else:
+                h_tris.append((corners[0], corners[1], corners[2]))
             h_mats.append(int(tri.material_index))
 
         return {
@@ -144,7 +149,10 @@ def extract_simple_mesh_world(
             return None
         tris = np.empty(n_t * 3, dtype=np.int32)
         mesh.loop_triangles.foreach_get("vertices", tris)
-        return verts_w.astype(np.float32), tris.reshape(n_t, 3)
+        tris = tris.reshape(n_t, 3)
+        if np.linalg.det(mat[:3, :3]) < 0.0:
+            tris[:, [1, 2]] = tris[:, [2, 1]]
+        return verts_w.astype(np.float32), tris
     finally:
         if eval_owner is not None:
             eval_owner.to_mesh_clear()

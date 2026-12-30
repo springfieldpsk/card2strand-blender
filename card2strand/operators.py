@@ -1,9 +1,11 @@
 """Blender Operators for Card2Strand Hair Generator."""
 from __future__ import annotations
 
+from collections import Counter
+
 import bpy
 import numpy as np
-from collections import Counter
+from mathutils import Vector
 
 from .blender_ops import (
     build_principled_hair_material,
@@ -24,6 +26,7 @@ from .core import (
     classify_hair_islands,
     extract_blender_image_linear_rgb,
     find_material_diffuse_image,
+    find_material_diffuse_images,
     generate_strands_from_card_meshes,
 )
 
@@ -168,6 +171,16 @@ def _material(obj, settings):
             obj.data.update_tag()
         elif attribute not in attrs:
             base, pigment = calibrate(base, *args)
+    window_light_dir = (-0.28, -0.743, 0.603)
+    ref = settings.window_light_obj
+    if ref is not None:
+        if ref.type == "LIGHT" and getattr(ref.data, "type", "") in {"SUN", "AREA", "SPOT"}:
+            v = ref.matrix_world.to_3x3() @ Vector((0., 0., 1.))
+        else:
+            origin = (settings.head_center_obj or obj).matrix_world.translation
+            v = ref.matrix_world.translation - origin
+        if v.length > 1.e-6:
+            window_light_dir = tuple(v.normalized())
     mat = build_principled_hair_material(
         name=f"M_{obj.name}",
         use_hair_color_attr="hair_color" in obj.data.attributes,
@@ -181,6 +194,7 @@ def _material(obj, settings):
         replace_existing=False,
         silk=bool(obj.get("c2s_socket")),
         window_strength=settings.window_strength,
+        window_light_dir=window_light_dir,
     )
     mat["c2s_generated"] = True
     return mat
@@ -307,9 +321,16 @@ class CARD2STRAND_OT_generate(bpy.types.Operator):
 
             tex_rgb = None
             if settings.sample_uv_colors:
-                img = settings.texture_override or find_material_diffuse_image(source_obj)
-                if img is not None:
-                    tex_rgb = extract_blender_image_linear_rgb(img)
+                if settings.texture_override is not None:
+                    tex_rgb = extract_blender_image_linear_rgb(settings.texture_override)
+                else:
+                    slot_imgs = find_material_diffuse_images(source_obj)
+                    if live and len(slot_imgs) > 1:
+                        tex_rgb = {idx: arr for idx, img in slot_imgs.items()
+                                   if (arr := extract_blender_image_linear_rgb(img)) is not None} or None
+                    else:
+                        img = next(iter(slot_imgs.values()), None) or find_material_diffuse_image(source_obj)
+                        tex_rgb = extract_blender_image_linear_rgb(img)
 
             # Generate into an editable collection in this view layer, even when
             # the driver mesh is linked or hidden in a rig-only collection.

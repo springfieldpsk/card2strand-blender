@@ -6,6 +6,13 @@ from ..core.guides import clear_surface, detour, restore_length
 from .mesh_extract import extract_simple_mesh_world
 
 
+def _radius_samples(paths, radii, margin):
+    """Yield knots and segment midpoints with their local clearance thresholds."""
+    yield paths, radii + margin
+    yield (.5 * (paths[:, :-1] + paths[:, 1:]),
+           .5 * (radii[:, :-1] + radii[:, 1:]) + margin)
+
+
 class Envelope:
     """First depth from the outside, even on an open or double-sided panel."""
 
@@ -50,6 +57,48 @@ class Envelope:
                 if hit is not None and (not epsilon or epsilon < hit < length-epsilon):
                     flags[row] = True
         return flags
+
+    def grazing(self, paths, radii=None, margin=0.0, epsilon=0.0) -> np.ndarray:
+        """Flag centreline crossings and radius overlaps at knots or midpoints."""
+        flags = self.crossings(paths, epsilon=epsilon)
+        if radii is None:
+            return flags
+
+        for start in range(0, len(paths), 4096):
+            rows = np.flatnonzero(~flags[start:start+4096]) + start
+            if not len(rows):
+                continue
+            for samples, dist in _radius_samples(paths[rows], radii[rows], margin):
+                pad = dist[..., None]
+                possible = ((samples >= self.lo - pad) & (samples <= self.hi + pad)).all(2)
+                possible &= ~flags[rows, None] & (dist >= 0.)
+                i, j = np.nonzero(possible)
+                for row, pt, limit in zip(rows[i], samples[i, j].tolist(), dist[i, j].tolist()):
+                    if not flags[row] and self.tree.find_nearest(pt, limit)[3] is not None:
+                        flags[row] = True
+        return flags
+
+    def nearest_escape(self, points, radii, margin=0.0) -> np.ndarray:
+        """Return [K, 3] unit directions away from each curve's deepest overlap.
+
+        A crossing can fall between radius samples, so use the least clear
+        sample even then. At exact contact use the triangle normal.
+        """
+        directions = np.zeros((len(points), 3), dtype=np.float64)
+        if not len(points):
+            return directions
+        worst = np.full(len(points), -np.inf)
+        for samples, limits in _radius_samples(points, radii, margin):
+            for row, (curve, thresholds) in enumerate(zip(samples, limits)):
+                for pt, limit in zip(curve, thresholds):
+                    location, normal, _, distance = self.tree.find_nearest(pt)
+                    if distance is None or limit - distance <= worst[row]:
+                        continue
+                    worst[row] = limit - distance
+                    directions[row] = pt - location if distance > 0. else normal
+        lengths = np.linalg.norm(directions, axis=1, keepdims=True)
+        np.divide(directions, lengths, out=directions, where=lengths > 0.)
+        return directions
 
     def sample(self, points, sign, radius, ceiling=np.inf):
         xz = points[..., ::2].reshape(-1, 2)

@@ -7,12 +7,12 @@ import time
 import bpy
 import numpy as np
 
-from ..core.color_sampling import bilinear_sample_image
+from ..core.color_sampling import sample_card_textures
 from ..core.fringe_layers import FringeLayers, layer_fringe
-from ..core.crown import comb_dome, frame, splice_roots, _supports
-from ..core.braid import braid_paths, weave
-from ..core.silhouette import shape_back
-from ..core.guides import comb, limit_bends
+from ..core.crown import comb_dome, frame, sample_crown_color, splice_roots, _supports
+from ..core.braid import band_card, braid_paths, weave
+from ..core.silhouette import shape_back, smooth
+from ..core.guides import comb, limit_bends, resample
 from .clearance import avoid, colliders
 from .guide_curves import read_guides
 from ..core.regions import BACK, CROWN, REGIONS, trace_regions
@@ -117,18 +117,19 @@ def audit_live(obj):
     return f"root error {error:.4f} mm | 0 folds | min segment {shortest.min() * 1000:.3f} mm"
 
 
-def _style(points, settings):
+def _style(points, settings, head_radius=0.105):
     recipe = StrandVolume(
         bundle_size=settings.bundle_size, seed=settings.seed, sweep=settings.sweep,
         spread=settings.spread, clump=settings.volume_clump, stagger=settings.stagger,
         contrast=settings.contrast, radius_scale=settings.radius_scale, max_shift_mm=settings.max_shift_mm,
         wisp_fraction=settings.wisp_fraction, undercoat=settings.undercoat, flyaway_scale=settings.flyaway_scale,
+        head_radius=head_radius,
     )
     layers = np.full(len(points), -1, np.int32)
     if settings.fringe_layers:
         x, y, z = (v * .001 for v in (settings.fringe_width_mm, settings.fringe_front_mm,
                                       settings.fringe_height_mm))
-        fringe = FringeLayers((-x, -1., -z), (x, -y, z), seed=settings.seed)
+        fringe = FringeLayers((-x, -1., -z), (x, -y, z), seed=settings.seed, head_radius=head_radius)
         delta, width, tone, fuzz, layers = layer_fringe(points, fringe)
         delta[:, :3] = 0.
         points = points + delta
@@ -188,25 +189,37 @@ def _clear_crown(obj, points, trace, n, center, rotation, radius, obstacles):
     with curve blur and is stored once in the three-anchor crown frame.
     """
     p = (points[n:]-center) @ rotation
-    def blocked(q):
-        hit = np.zeros(len(q),bool)
-        for collider in obstacles:
-            if collider:
-                hit |= collider.crossings(q)
+    radii = trace["strand_radii"][n:]
+    margin = .00015
+    active = [collider for collider in obstacles if collider]
+
+    def blocked(q, widths):
+        hit = np.zeros(len(q), bool)
+        for collider in active:
+            hit |= collider.grazing(q, widths, margin=margin)
         return hit
-    rows = np.flatnonzero(blocked(p))
+
+    rows = np.flatnonzero(blocked(p, radii))
     if not len(rows):
         return points
-    shift = np.zeros((len(p),3))
-    axes = np.vstack([np.eye(3), -np.eye(3)])
-    for step in (.006, .014, .026, .04):
-        if not len(rows):
+    # Directions stay fixed because every trial starts at the original path.
+    directions = [c.nearest_escape(p[rows], radii[rows], margin=margin) for c in active]
+    mid = p[rows, p.shape[1]//2] - [0., 0., .30*radius]
+    directions.append(mid / np.maximum(np.linalg.norm(mid, axis=1, keepdims=True), 1.e-12))
+    directions.extend(np.broadcast_to(axis, mid.shape) for axis in np.vstack([np.eye(3), -np.eye(3)]))
+    shift = np.zeros((len(p), 3))
+    pending = np.arange(len(rows))
+    for step in (.003, .006, .011, .018, .028, .042):
+        for direction in directions:
+            if not len(pending):
+                break
+            indices = rows[pending]
+            delta = step * radius * direction[pending]
+            safe = ~blocked(p[indices] + delta[:, None], radii[indices])
+            shift[indices[safe]] = delta[safe]
+            pending = pending[~safe]
+        if not len(pending):
             break
-        trials = p[rows,None]+step*radius*axes[None,:,None]
-        safe = ~blocked(trials.reshape(-1,*p.shape[1:])).reshape(len(rows),-1)
-        ok = safe.any(1)
-        shift[rows[ok]] = step*radius*axes[safe[ok].argmax(1)]
-        rows = rows[~ok]
     local = trace["crown_coord"]
     local[n:] += (shift @ frame(trace["crown_support"]).T)[:,None]
     obj.data.attributes["crown_coord"].data.foreach_set("vector",local.ravel())
@@ -260,7 +273,7 @@ def _bind(obj, source, trace, locks, layers, fuzz, settings, center, rotation, r
         actual = _groom(obj, actual, axes, trace, locks, settings, center, rotation, radius, obstacles)
     if not np.array_equal(actual[:, 0], base[:, 0]):
         raise ValueError("Volume displaced the root anchors.")
-    if count and any(obstacles) and (settings.crown_softness or settings.temple_sweep):
+    if count and any(obstacles):
         actual = _clear_crown(obj, actual, trace, n, center, rotation, radius, obstacles)
     # A useful rest preview remains even if the modifier is disabled.
     data.attributes["position"].data.foreach_set("vector", actual.ravel())
@@ -282,7 +295,7 @@ def _append_crown(trace, layout, settings, obstacles):
     crown = comb_dome(layout, count=count, steps=steps, seed=settings.seed + 17,
                       parting=settings.crown_part, loft=.001*settings.crown_loft/layout.radius,
                       softness=settings.crown_softness, temples=settings.temple_sweep, band=band,
-                      main=trace["positions"])
+                      main=trace["positions"], part_depth=settings.crown_part_depth)
     def blocked(paths):
         flags = np.zeros(len(paths), bool)
         for collider in obstacles:
@@ -292,7 +305,7 @@ def _append_crown(trace, layout, settings, obstacles):
 
     bridge = splice_roots(crown, trace["positions"], layout.radius,
                           settings.crown_blend, settings.seed+33, blocked if any(obstacles) else None,
-                          softness=settings.crown_softness)
+                          softness=settings.crown_softness, part_depth=settings.crown_part_depth)
     trace["crown_bridge"] = np.zeros(settings.n_strands+count, np.int32)
     if bridge is not None:
         trace["crown_bridge"][settings.n_strands+bridge[0]] = 1
@@ -310,9 +323,9 @@ def _append_crown(trace, layout, settings, obstacles):
         trace["strand_uvs"] = np.pad(trace["strand_uvs"], ((0, count), (0, 0), (0, 0)),
                                      constant_values=-1)
     if "strand_colors" in trace:
-        # A continuous root colour avoids dragging atlas seams across the dome.
-        root = np.median(trace["strand_colors"][:, :5], axis=(0, 1))
-        color = root*crown["tone"][..., None]
+        base_color = sample_crown_color(crown["positions"], trace["positions"], trace["strand_colors"],
+                                        crown["radii"], layout.radius, strength=settings.crown_color_match)
+        color = base_color * crown["tone"][..., None]
         if bridge is not None:
             dest, take = bridge
             blend = np.linspace(0., .88, steps)[None,:,None]
@@ -325,7 +338,23 @@ def _append_crown(trace, layout, settings, obstacles):
                                             .00044 * settings.root_radius_mm * crown["width"]])
 
 
-def _create_braid(parent, source, layout, center, rotation, trace, settings, collection, name):
+def _nearby_braid_color(paths, positions, colors, center, rotation):
+    """Give each guide equal weight, regardless of its control point density."""
+    # Bound the search cost for dense grooms and sample the entire shaft.
+    knots = np.linspace(0, positions.shape[1]-1, min(9, positions.shape[1]), dtype=int)
+    main = (positions[:, knots] - center) @ rotation
+    nearest = []
+    k = min(8, len(main))
+    for path in paths:
+        for waypoint in resample(path, 17):
+            delta = main - waypoint
+            distance_sq = np.einsum("ijk,ijk->ij", delta, delta).min(axis=1)
+            nearest.extend(np.argpartition(distance_sq, k-1)[:k])
+    return np.median(colors[nearest], axis=(0, 1))
+
+
+def _create_braid(parent, source, layout, center, rotation, trace, settings, collection, name,
+                  *, texture=None, card_mat_map=None, obstacles=()):
     guides = None
     if settings.braid_mode == "CURVE":
         guides = read_guides(settings.braid_object, center, rotation)
@@ -335,16 +364,36 @@ def _create_braid(parent, source, layout, center, rotation, trace, settings, col
         return 0
     woven = weave(paths, width=width, pitch=settings.braid_pitch*layout.radius,
                   per_path=settings.braid_strands, seed=settings.seed+73, head_radius=layout.radius,
-                  variation=settings.braid_variation)
+                  variation=settings.braid_variation, end_stagger=settings.braid_taper_stagger)
     p = woven["positions"]
     n, steps = p.shape[:2]
+    if guides and settings.braid_taper_stagger:
+        # Keep the authored attachment close to its guide while preserving
+        # individual root stagger. Fade the correction over the tapered end.
+        root_weight = settings.braid_taper_stagger * (1. - smooth(np.linspace(0., 1., steps) / .14))
+        for plait, guide in zip(p.reshape(len(paths), -1, steps, 3), paths):
+            correction = guide[0] - plait[:, 0].mean(0)
+            plait += root_weight[:, None] * correction
     ids, support = _supports(layout)
-    local = (p-support[0]) @ frame(support).T
+    local = np.ascontiguousarray((p-support[0]) @ frame(support).T, dtype=np.float32)
     result = dict(positions=p @ rotation.T+center, strand_radii=.00052*settings.root_radius_mm*woven["width"],
-                  card_ids=np.full(n, -1), is_flyaway=np.zeros(n, bool))
+                  card_ids=np.full(n, -1), is_flyaway=np.zeros(n, bool), crown_coord=local, crown_support=support)
     if "strand_colors" in trace:
-        sample = trace["strand_colors"][:settings.n_strands:8]
-        result["strand_colors"] = np.median(sample, axis=(0,1))*woven["tone"][...,None]
+        global_rgb = np.median(trace["strand_colors"][:settings.n_strands:8], axis=(0, 1))
+        braid_base = global_rgb
+        match = settings.crown_color_match
+        if match > 0.:
+            card = band_card(layout) if settings.braid_mode == "AUTO" else None
+            if card is not None and card.uvs is not None and texture is not None:
+                rgb = sample_card_textures(texture, np.full(len(card.uvs), card.island_id, np.int32),
+                                           card_mat_map or {card.island_id: card.material_index}, card.uvs)
+                visible = rgb.max(axis=1) > .01
+                local_rgb = np.median(rgb[visible] if visible.any() else rgb, axis=0)
+            else:
+                local_rgb = _nearby_braid_color(paths, trace["positions"][:settings.n_strands],
+                                                trace["strand_colors"][:settings.n_strands], center, rotation)
+            braid_base = global_rgb * (1. - match) + local_rgb * match
+        result["strand_colors"] = braid_base * woven["tone"][..., None]
     obj = create_hair_curves_object(name+" • Braid", result, collection=collection)
     obj.parent = parent
     obj["c2s_plait"] = len(paths)
@@ -359,9 +408,12 @@ def _create_braid(parent, source, layout, center, rotation, trace, settings, col
     _write(data, "bundle_id", woven["bundle_id"], "CURVE")
     _write(data, "hair_tone", woven["tone"])
     data.attributes.new("is_crown", "BOOLEAN", "CURVE").data.foreach_set("value", np.ones(n,bool))
-    data.attributes.new("crown_coord", "FLOAT_VECTOR", "POINT").data.foreach_set(
-        "vector", np.ascontiguousarray(local, dtype=np.float32).ravel())
+    data.attributes.new("crown_coord", "FLOAT_VECTOR", "POINT").data.foreach_set("vector", local.ravel())
     attach_surface_follow(obj, source)
+    if any(obstacles):
+        actual = _clear_crown(obj, _evaluated(obj), result, 0, center, rotation, layout.radius, obstacles)
+        data.attributes["position"].data.foreach_set("vector", actual.ravel())
+        data.update_tag()
     audit_live(obj)
     return n
 
@@ -385,7 +437,7 @@ def generate_live(source, layout, center, rotation, texture, settings, collectio
         weights=weights, reverse=settings.reverse_flow, threshold=settings.accent_threshold,
         smart=settings.smart_filter, root_filter=root_filter)
     points = trace["positions"]
-    locks, layers, radii, fuzz = _style(points, settings)
+    locks, layers, radii, fuzz = _style(points, settings, head_radius=layout.radius if layout.full_head else .105)
     if layout.full_head and settings.region_density:
         # Compensate for density in fine fringe and temple regions.
         radii *= np.take([.91, .54, .77, .78], trace["regions"])[:, None]
@@ -399,8 +451,10 @@ def generate_live(source, layout, center, rotation, texture, settings, collectio
     trace["strand_radii"] = radii
     trace["is_flyaway"] = locks.wisps
     trace["tone"] = locks.tone
+    card_mat_map = {c.island_id: c.material_index for c in layout.main + layout.cap}
     if texture is not None and "strand_uvs" in trace:
-        trace["strand_colors"] = bilinear_sample_image(texture, trace["strand_uvs"]) * locks.tone[..., None]
+        trace["strand_colors"] = sample_card_textures(
+            texture, trace["card_ids"], card_mat_map, trace["strand_uvs"]) * locks.tone[..., None]
     n_cards = len(np.unique(trace["card_ids"]))
     if layout.full_head and settings.generate_crown:
         _append_crown(trace, layout, settings, obstacles)
@@ -409,7 +463,8 @@ def generate_live(source, layout, center, rotation, texture, settings, collectio
     obj = create_hair_curves_object(name, trace, collection=collection, replace_existing=False)
     try:
         audit = _bind(obj, source, trace, locks, layers, fuzz, settings, center, rotation, layout.radius, obstacles)
-        braid = _create_braid(obj, source, layout, center, rotation, trace, settings, collection, name)
+        braid = _create_braid(obj, source, layout, center, rotation, trace, settings, collection, name,
+                              texture=texture, card_mat_map=card_mat_map, obstacles=obstacles)
         obj["c2s_braid"] = braid
         counts = np.bincount(trace["regions"], minlength=len(REGIONS))
         obj["c2s_region_counts"] = counts.tolist()

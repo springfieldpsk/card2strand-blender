@@ -1,7 +1,12 @@
 """One-click Principled Hair BSDF (Chiang) material builder for Card2Strand curves."""
 from __future__ import annotations
 
+import math
+
 import bpy
+
+
+_DEFAULT_WINDOW_LIGHT_DIR = (-0.28, -0.743, 0.603)
 
 
 def _mix_rgba_socket(mix_node: bpy.types.ShaderNode, name: str) -> bpy.types.NodeSocket:
@@ -33,6 +38,7 @@ def build_principled_hair_material(
     replace_existing: bool = True,
     silk: bool = False,
     window_strength: float = .28,
+    window_light_dir: tuple[float, float, float] = _DEFAULT_WINDOW_LIGHT_DIR,
     color_attribute: str = "hair_color",
     calibration: float = 0.,
     pigment: float = 0.,
@@ -159,7 +165,13 @@ def build_principled_hair_material(
         snap_rand.inputs[1].default_value = .02
         bsdf.inputs["Random Roughness"].default_value = .02
         sheen = 1-.96*pigment
-        shader_out = _silk_reflection(nt, bsdf, window_strength*sheen, sheen)
+        # Preserve the exact v2.4 socket value, whose length is slightly below one.
+        light_dir = _DEFAULT_WINDOW_LIGHT_DIR
+        if tuple(window_light_dir) != _DEFAULT_WINDOW_LIGHT_DIR:
+            length = math.hypot(*window_light_dir)
+            if length > 0. and math.isfinite(length):
+                light_dir = tuple(v / length for v in window_light_dir)
+        shader_out = _silk_reflection(nt, bsdf, window_strength*sheen, sheen, light_dir=light_dir)
 
     if backlit_translucency > 1e-4:
         translucent = add_node("ShaderNodeBsdfTranslucent", 100, -40)
@@ -208,7 +220,7 @@ def build_principled_hair_material(
     return mat
 
 
-def _silk_reflection(nt, hair_bsdf, strength, reflectivity=1.):
+def _silk_reflection(nt, hair_bsdf, strength, reflectivity=1., light_dir=_DEFAULT_WINDOW_LIGHT_DIR):
     """Chiang plus a fine reflection lobe and a camera-only window highlight."""
     nodes, links = nt.nodes, nt.links
     # 1. Crisp micro-fiber secondary reflection lobe (pearl-cool sheen)
@@ -268,7 +280,7 @@ def _silk_reflection(nt, hair_bsdf, strength, reflectivity=1.):
             nd.inputs[1].default_value = b
         return nd.outputs[0]
 
-    hv = vec("ADD", geom.outputs["Incoming"], (-0.28, -0.743, 0.603), "Key + view", (-820, 960))
+    hv = vec("ADD", geom.outputs["Incoming"], light_dir, "Key + view", (-820, 960))
     hv = vec("NORMALIZE", hv, None, "Half vector", (-640, 960))
     dot = vec("DOT_PRODUCT", geom.outputs["Tangent"], hv, "T dot H", (-460, 960))
     dot2 = scl("MULTIPLY", dot, dot, "Angular deviation", (-280, 960))
