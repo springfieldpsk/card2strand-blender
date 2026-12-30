@@ -51,7 +51,53 @@ def fit_dome(layout):
                      np.clip(top, 1.09, 1.46) - .30]) * layout.radius
 
 
-def temple_arc(phi, side, radii, arch, radius):
+def sample_crown_color(crown_positions, main_positions, main_colors, radii, radius, *, strength=1.0):
+    """Interpolate linear root colour on a periodic ellipsoid grid."""
+    roots = main_colors[:, :5]
+    fallback = np.median(roots, axis=(0, 1)) if roots.size else np.zeros(3)
+    if strength <= 0. or not len(main_positions) or not roots.size:
+        return np.broadcast_to(fallback, (*crown_positions.shape[:2], 3)).astype(np.float32).copy()
+
+    origin = np.array([0., 0., .30*radius])
+    q = (main_positions[:, :5]-origin)/radii
+    upper = q[..., 2] > 0.
+    nlon, nlat = 32, 21
+
+    def corners(v):
+        rho = np.linalg.norm(v, axis=-1)
+        lon = np.arctan2(v[..., 0], v[..., 2])
+        lat = np.arcsin(np.clip(v[..., 1]/np.maximum(rho, 1.e-12), -1., 1.))
+        x = (lon/np.pi+1.)*(nlon/2)
+        y = (lat/np.pi+.5)*(nlat-1)
+        i, j = x.astype(int), np.minimum(y.astype(int), nlat-2)
+        dx, dy = x-i, y-j
+        for col, wx in ((i, 1-dx), (i+1, dx)):
+            for row, wy in ((j, 1-dy), (j+1, dy)):
+                yield row*nlon + col % nlon, wx*wy
+
+    # Splat into four neighbours, retaining confidence until after smoothing.
+    bins = np.zeros((nlon*nlat, 4))
+    colors = roots[upper]
+    for index, weight in corners(q[upper]):
+        for channel in range(3):
+            bins[:, channel] += np.bincount(index, weight*colors[:, channel], minlength=len(bins))
+        bins[:, 3] += np.bincount(index, weight, minlength=len(bins))
+
+    # Chord distances wrap at the seam and merge all longitudes at each pole.
+    lon, lat = np.meshgrid(np.linspace(-np.pi, np.pi, nlon, endpoint=False),
+                           np.linspace(-np.pi/2, np.pi/2, nlat))
+    directions = np.stack([np.cos(lat)*np.sin(lon), np.sin(lat),
+                           np.cos(lat)*np.cos(lon)], axis=-1).reshape(-1, 3)
+    blurred = np.exp((directions @ directions.T - 1.)/.22**2) @ bins
+    prior = .05 + .0001*len(colors)
+    grid = (blurred[:, :3] + prior*fallback)/(blurred[:, 3:] + prior)
+    spatial = np.zeros_like(crown_positions, dtype=float)
+    for index, weight in corners((crown_positions-origin)/radii):
+        spatial += weight[..., None]*grid[index]
+    return np.maximum(fallback*(1.-strength) + spatial*strength, 0.).astype(np.float32)
+
+
+def temple_arc(phi, side, radii, arch, radius, *, part_depth=0.):
     """Angular displacement of the hairline in an ellipsoid cross-section."""
     if arch is None:
         # Leave a rounded ear recess and a small point in front of the ear.
@@ -69,6 +115,8 @@ def temple_arc(phi, side, radii, arch, radius):
         for _ in range(14):
             border[1:-1] = .25*(border[:-2]+2*border[1:-1]+border[2:])
         edge = np.interp(phi,levels,border)
+        if part_depth > 0.:
+            edge += .045*part_depth
         rim = np.clip(edge+.16-1.53, -.78,.05)
         rim *= np.clip((.16-phi)/.25,0.,1.)
     return rim*side**2.8
@@ -105,7 +153,7 @@ def front_profile(points, radii, radius, theta, phi):
 
 
 def comb_dome(layout, *, count, steps, seed, parting=0., loft=0.,
-              softness=0., temples=0., band=None, main=None):
+              softness=0., temples=0., band=None, main=None, part_depth=0.):
     """Stratified meridians with a swept part and feathered ends.
 
     Each lock travels from under the front roots over the fitted dome toward
@@ -142,7 +190,7 @@ def comb_dome(layout, *, count, steps, seed, parting=0., loft=0.,
     rib = np.sin(98*across + 1.7*wave + 1.2*t)
     theta += (.012*rand() + .012*wave + .046*np.sin(5*across + 4*t))*arch
     if temples:
-        rim = temple_arc(phi,side,radii,band,layout.radius)
+        rim = temple_arc(phi,side,radii,band,layout.radius,part_depth=part_depth)
         feather = detail.uniform(-.095,.075,(count,1))+.035*wave
         theta += temples*np.sign(across)*(rim + side**9*feather*(1-turn))
     direction = np.stack([np.cos(phi)*np.sin(theta), np.sin(phi),
@@ -159,6 +207,16 @@ def comb_dome(layout, *, count, steps, seed, parting=0., loft=0.,
         # a feathered boundary rather than lifting every fibre equally.
         ridge = front_profile(main,radii,layout.radius,theta,phi)
         depth += softness*ridge*detail.uniform(.41,.76,(count,1))
+    if part_depth > 0.:
+        # Across is the material coordinate, so the crease follows the swept
+        # parting even when the seam is combed away from the centreline.
+        def smooth(u):
+            u = np.clip(u, 0., 1.)
+            return u*u*(3 - 2*u)
+
+        part_zone = smooth((phi + .34) / .30) * smooth((.78 - phi) / .35)
+        crease = part_depth * np.exp(-(across / .075)**2) * part_zone
+        depth -= .008 * crease
     p = direction * radii * depth[..., None]
     p[:, :, 2] += layout.radius * (.30 - .038 * t**3)
     if temples:
@@ -171,12 +229,14 @@ def comb_dome(layout, *, count, steps, seed, parting=0., loft=0.,
         edge = side**12*(1-turn)
         width *= 1-.62*temples*edge
     if softness:
-        tone *= 1+.30*softness*np.exp(-((phi+.48)/.29)**2)*(1-side**2)
+        tone *= 1 + .30 * softness * np.exp(-((phi + .48) / .29)**2) * (1 - side**2)
+    if part_depth > 0.:
+        tone *= 1 - .22 * crease * (1 - .45 * t)
     return dict(positions=p, support=support, ids=ids, width=width, tone=tone,
                 local=(p - support[0]) @ frame(support).T, radii=radii)
 
 
-def splice_roots(crown, points, radius, strength, seed, blocked=None, softness=0.):
+def splice_roots(crown, points, radius, strength, seed, blocked=None, softness=0., part_depth=0.):
     """Replace a share of meridians with fibres that continue real root tangents.
 
     Sweep backwards from the hairline in ellipsoid coordinates. Blend down
@@ -284,18 +344,39 @@ def splice_roots(crown, points, radius, strength, seed, blocked=None, softness=0
     path = (arc*(1-follow[...,None])+strand*follow[...,None])*axes+origin
     for _ in range(3):
         path[:,1:-1] = .25*(path[:,:-2]+2*path[:,1:-1]+path[:,2:])
-    if softness:
+    def relax(p, step):
         for _ in range(6):
-            path[:,1:-1] += .25*softness*(path[:,2:]+path[:,:-2]-2*path[:,1:-1])
-    d = np.diff(path,axis=1)
-    scale = np.linalg.norm(d,axis=2)
-    unit = d/np.maximum(scale[...,None],1.e-10)
-    ok = (scale.min(1) > .00012) & ((unit[:,1:]*unit[:,:-1]).sum(2).min(1) > .6)
-    if softness:
-        # Radius of curvature remains comparable across resolutions.
-        turn_rate = np.linalg.norm(unit[:,1:]-unit[:,:-1],axis=2)
-        curvature = 2*radius*turn_rate/(scale[:,1:]+scale[:,:-1])
-        ok &= curvature.max(1) < 8./softness
+            p[:,1:-1] += step*(p[:,2:]+p[:,:-2]-2*p[:,1:-1])
+
+    def valid_path(p):
+        d = np.diff(p,axis=1)
+        scale = np.linalg.norm(d,axis=2)
+        unit = d/np.maximum(scale[...,None],1.e-10)
+        ok = (scale.min(1) > .00012) & ((unit[:,1:]*unit[:,:-1]).sum(2).min(1) > .6)
+        if softness:
+            # Radius of curvature remains comparable across resolutions.
+            turn_rate = np.linalg.norm(unit[:,1:]-unit[:,:-1],axis=2)
+            curvature = 2*radius*turn_rate/(scale[:,1:]+scale[:,:-1])
+            ok &= curvature.max(1) < 8./softness
+        return ok
+
+    if softness and part_depth > 0.:
+        # Preserve the junction while diffusing the ends. If a tight turn
+        # fails the curvature limit, retry it with the original smoothing.
+        pin = 1-.65*part_depth*np.exp(-((t[:,1:-1]-pivot)/.14)**2)
+        original = path.copy()
+        relax(path, .25*softness*pin[...,None])
+        ok = valid_path(path)
+        retry = np.flatnonzero(~ok)
+        if len(retry):
+            free = original[retry]
+            relax(free, .25*softness)
+            path[retry] = free
+            ok[retry] = valid_path(free)
+    else:
+        if softness:
+            relax(path, .25*softness)
+        ok = valid_path(path)
     if blocked is not None:
         ok &= ~blocked(path)
     dest,take = dest[:ok.sum()],take[ok]

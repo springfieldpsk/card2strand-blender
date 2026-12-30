@@ -10,7 +10,7 @@ def _unit(v):
     return v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1.e-12)
 
 
-def band_panel(layout):
+def band_card(layout):
     """A narrow continuous strip over both temples, distinct from a skull cap."""
     best, chosen = 0., None
     for card in layout.cap + layout.main:
@@ -30,8 +30,14 @@ def band_panel(layout):
             continue
         score = np.ptp(p[:,0])/(.2+width)
         if score > best:
-            chosen, best = p, score
+            chosen, best = card, score
     return chosen
+
+
+def band_panel(layout):
+    """Return the detected strip in head radii."""
+    card = band_card(layout)
+    return None if card is None else card.vertices/layout.radius
 
 
 def fitted_paths(layout, panel, width, outset):
@@ -105,7 +111,7 @@ def _variation(rng, t, knots):
     return samples[i] + (samples[i+1]-samples[i])*smooth(x-i)
 
 
-def weave(paths, *, width, pitch, per_path, seed, head_radius, variation=0.):
+def weave(paths, *, width, pitch, per_path, seed, head_radius, variation=0., end_stagger=0.):
     """Three distinct bundles follow a figure-eight with over/under crossings."""
     if per_path < 3 or width <= 0 or pitch <= 0 or not paths:
         raise ValueError("Braid needs positive width, pitch, three fibres and an open path.")
@@ -118,6 +124,9 @@ def weave(paths, *, width, pitch, per_path, seed, head_radius, variation=0.):
     t = np.linspace(0., 1., steps)[None,:]
     rng = np.random.default_rng(seed)
     detail = np.random.default_rng(seed+153)
+    if end_stagger > 0.:
+        end_stagger = min(end_stagger, 1.)
+        end_rng = np.random.default_rng(seed+211)
     bunch = np.arange(per_path) % 3
     positions, tones, widths, labels = [], [], [], []
     taper = .48+.52*smooth(np.minimum(t,1-t)/.09)
@@ -152,9 +161,29 @@ def weave(paths, *, width, pitch, per_path, seed, head_radius, variation=0.):
             z += .055*weight*np.cos(phase*.62+drift)
             x,z = x*np.cos(roll)-z*np.sin(roll), z*np.cos(roll)+x*np.sin(roll)+loft
         locations = path + (width*taper*size)[...,None]*(x[...,None]*side+z[...,None]*normal)
+        tone = rng.uniform(.68,1.06,(per_path,1))*(.86+.14*np.cos(2*phase))
+        fibre_width = taper*rng.uniform(.75,1.16,(per_path,1))
+        if end_stagger > 0.:
+            # Trim the completed weave, including its pitch and roll fields,
+            # so all plies still cross at the same physical guide positions.
+            # Limit the inset to a fraction of a beat even on long braids.
+            limit = min(.085, .16/cycles[i])*end_stagger
+            start, end = end_rng.uniform(0., limit, (2, per_path, 1))
+            u = np.clip(start + (1-start-end)*t, 0., 1.)*(steps-1)
+            j = np.minimum(u.astype(int), steps-2)
+            f = u-j
+            rows = np.arange(per_path)[:,None]
+            locations = ((1-f[...,None])*locations[rows,j] +
+                         f[...,None]*locations[rows,j+1])
+            tone = (1-f)*tone[rows,j] + f*tone[rows,j+1]
+            surface_normal = _unit((1-f[...,None])*normal[j] + f[...,None]*normal[j+1])
+            terminal = end_stagger*(1-smooth(np.minimum(t,1-t)/.14))
+            tuck = .32*width*terminal*end_rng.uniform(.8,1.2,(per_path,1))
+            locations -= tuck[...,None]*surface_normal
+            fibre_width *= 1-.70*terminal
         positions.append(locations)
-        tones.append(rng.uniform(.68,1.06,(per_path,1))*(.86+.14*np.cos(2*phase)))
-        widths.append(taper*rng.uniform(.75,1.16,(per_path,1)))
+        tones.append(tone)
+        widths.append(fibre_width)
         labels.append(bunch+3*i)
     return dict(positions=np.vstack(positions), tone=np.vstack(tones), width=np.vstack(widths),
                 bundle_id=np.concatenate(labels).astype(np.int32), cycles=cycles)

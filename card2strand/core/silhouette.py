@@ -112,11 +112,11 @@ def tail_shape(p, target, axis, t, mix, fullness, curl):
         cross = np.cross(incoming,outgoing)
         plane = unit(cross)[:,None]
         turning = np.arccos(np.clip((incoming*outgoing).sum(1),-1.,1.))[:,None]
-        # Let straight tips stay straight and reduce the turn on hooks
-        # already approaching a half circle.
-        power = smooth(turning/.85)*(1-smooth((turning-.95)/.95))
+        # Ease off as the measured bend passes 45 degrees. A hook already
+        # turning through a right angle needs no further rotation.
+        power = smooth(turning/.85)*(1-smooth((turning-.78)/.78))
         ramp = smooth((t[:,1:]-.69)/.31)
-        angle = (curl*.93*power*ramp*(1.15-.30*mix))[...,None]
+        angle = (curl*.78*power*ramp*(1.15-.30*mix))[...,None]
         d = np.diff(p,axis=1)
         parallel = plane*np.sum(d*plane,axis=2,keepdims=True)
         rotated = (np.cos(angle)-1)*(d-parallel)+np.sin(angle)*np.cross(plane,d)
