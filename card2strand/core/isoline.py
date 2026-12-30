@@ -119,6 +119,7 @@ def trace_isolines(cards, center, *, count, steps, seed, min_length, axis="AUTO"
         raise ValueError("Next Gen requires hair cards and at least 6 points per strand.")
     rng = np.random.default_rng(seed)
     fields, faces, points, indices, uvs, islands, sampling = [], [], [], [], [], [], []
+    bounds = []
     axes = Counter()
     offset = 0
     face_offset = 0
@@ -126,8 +127,12 @@ def trace_isolines(cards, center, *, count, steps, seed, min_length, axis="AUTO"
         start = face_offset
         face_offset += len(card.faces)
         field, mode = _field(card, axis)
-        if not np.isfinite(field).all() or np.ptp(field) < 1e-8:
+        if not np.isfinite(field).all():
             continue
+        lo, hi = float(np.min(field)), float(np.max(field))
+        if hi - lo < 1e-8:
+            continue
+        bounds.append((lo, hi))
         axes[mode] += 1
         if face_weights is not None:
             sampling.append(face_weights[start:face_offset])
@@ -142,6 +147,8 @@ def trace_isolines(cards, center, *, count, steps, seed, min_length, axis="AUTO"
     if not faces:
         raise NoOpenPaths("No varying transverse coordinates. Check UV axis or the flow attribute.")
     vertices = np.vstack(points).astype(float)
+    card_lo, card_hi = np.repeat(bounds, [len(f) for f in faces], axis=0).T
+    card_span = card_hi - card_lo
     triangles = np.vstack(faces)
     field = np.concatenate(fields).astype(float)
     uv = np.vstack(uvs) if len(uvs) == len(points) else None
@@ -172,9 +179,15 @@ def trace_isolines(cards, center, *, count, steps, seed, min_length, axis="AUTO"
         chosen = rng.choice(len(faces), size, p=probability)
         attempts += size
         raw = rng.uniform(lower[chosen], upper[chosen])
-        # Cluster a fraction of the seeds, retaining continuous coverage between peaks.
-        peak = np.rint(raw * 16.) / 16.
-        h = np.where(rng.random(size) < .64, peak + rng.normal(0., .14 / 16., size), raw)
+        # Only strips narrower than one atlas interval need a local grid.
+        narrow = card_span[chosen] < .0625
+        peaks = np.where(narrow, 4., 16.)
+        span = np.where(narrow, card_span[chosen], 1.)
+        base = np.where(narrow, card_lo[chosen], 0.)
+        u = (raw - base) / np.maximum(span, 1e-9)
+        peak_u = np.rint(u * peaks) / peaks
+        h_u = np.where(rng.random(size) < .64, peak_u + rng.normal(0., .14 / peaks, size), u)
+        h = base + h_u * span
         pad = np.minimum(1e-6, .25 * (upper[chosen] - lower[chosen]))
         # A peak may lie beyond a narrow UV sliver. Do not pile all those
         # samples onto one vertex or edge of the atlas.

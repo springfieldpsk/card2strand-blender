@@ -133,9 +133,16 @@ def allocate(total, weights, available):
 
 def accent_masks(cards, texture, threshold):
     """Measure chromaticity outliers, ignoring brightness and very dark texels."""
-    if texture is None or not all(c.uvs is not None for c in cards):
+    if texture is None or not cards or not all(c.uvs is not None for c in cards):
         return {}
-    rgb = bilinear_sample_image(texture, np.vstack([c.uvs[c.faces].mean(1) for c in cards]))
+    if isinstance(texture, dict):
+        if not texture:
+            return {}
+        fallback = texture.get(-1, next(iter(texture.values())))
+        rgb = np.vstack([bilinear_sample_image(texture.get(c.material_index, fallback),
+                                               c.uvs[c.faces].mean(1)) for c in cards])
+    else:
+        rgb = bilinear_sample_image(texture, np.vstack([c.uvs[c.faces].mean(1) for c in cards]))
     brightness = rgb.sum(1)
     valid = brightness > .045
     if not valid.any():

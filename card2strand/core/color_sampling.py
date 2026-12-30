@@ -1,6 +1,7 @@
 """Pure-NumPy bilinear UV color sampling & Blender Image extraction helpers."""
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -107,6 +108,47 @@ def find_material_diffuse_image(mesh_obj: Any) -> Any | None:
                     fallback_img = node.image
 
     return fallback_img
+
+
+def find_material_diffuse_images(mesh_obj: Any) -> dict[int, Any]:
+    """Discover a diffuse image independently for each populated material slot."""
+    materials = getattr(getattr(mesh_obj, "data", None), "materials", None) or []
+    images = {}
+    for slot, mat in enumerate(materials):
+        # Limit the existing search (including its fallback) to this slot.
+        single = SimpleNamespace(data=SimpleNamespace(materials=(mat,)))
+        image = find_material_diffuse_image(single)
+        if image is not None:
+            images[slot] = image
+    return images
+
+
+def sample_card_textures(
+    textures: np.ndarray | dict[int, np.ndarray],
+    card_ids: np.ndarray,
+    card_mat_map: dict[int, int],
+    uvs: np.ndarray,
+    *,
+    origin_bottom_left: bool = True,
+) -> np.ndarray:
+    """Sample UV rows in curve order, using slot -1 or the first image as fallback."""
+    if isinstance(textures, np.ndarray):
+        return bilinear_sample_image(textures, uvs, origin_bottom_left=origin_bottom_left)
+    if not isinstance(textures, dict) or not textures:
+        raise ValueError("Expected an image or a non-empty material texture map")
+    card_ids = np.asarray(card_ids)
+    uvs = np.asarray(uvs)
+    if uvs.ndim not in (2, 3) or uvs.shape[-1] != 2 or card_ids.shape != (len(uvs),):
+        raise ValueError("Expected one card ID per UV row")
+    fallback = textures.get(-1, next(iter(textures.values())))
+    slots = np.fromiter((card_mat_map.get(cid, 0) for cid in card_ids), dtype=np.intp, count=len(card_ids))
+    rgb = np.empty(uvs.shape[:-1] + (3,), dtype=np.float32)
+    for slot in np.unique(slots):
+        rows = slots == slot
+        rgb[rows] = bilinear_sample_image(
+            textures.get(slot, fallback), uvs[rows], origin_bottom_left=origin_bottom_left
+        )
+    return rgb
 
 
 def _trace_linked_image(node: Any, max_depth: int = 6) -> Any | None:

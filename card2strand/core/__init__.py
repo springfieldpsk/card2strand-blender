@@ -8,6 +8,8 @@ from .color_sampling import (
     bilinear_sample_image,
     extract_blender_image_linear_rgb,
     find_material_diffuse_image,
+    find_material_diffuse_images,
+    sample_card_textures,
     srgb_to_linear,
 )
 from .generator import (
@@ -45,9 +47,11 @@ __all__ = [
     "extract_blender_image_linear_rgb",
     "extract_card_guide",
     "find_material_diffuse_image",
+    "find_material_diffuse_images",
     "generate_strands_from_card_meshes",
     "layer_fringe",
     "project_volume",
+    "sample_card_textures",
     "sample_halton_disk",
     "srgb_to_linear",
     "trace_isolines",

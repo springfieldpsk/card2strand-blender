@@ -33,6 +33,7 @@ class FringeLayers:
     fuzz: float = .5
     max_shift: float = .005
     seed: int = 317
+    head_radius: float = .105
 
     def __post_init__(self):
         lo, hi = np.asarray(self.tip_min), np.asarray(self.tip_max)
@@ -45,6 +46,7 @@ class FringeLayers:
             and 0 <= self.wisps <= 1 and 0 <= self.start < 1 and self.radius > 0
             and 0 <= self.tip_body <= 2 and self.brightness > 0 and 0 <= self.contrast <= 1
             and 0 <= self.fuzz <= 1 and self.max_shift > 0 and type(self.seed) is int and self.seed >= 0
+            and 0. < self.head_radius < np.inf
         ):
             raise ValueError("Invalid fringe dimensions, color, or sampling settings")
 
@@ -79,9 +81,10 @@ def layer_fringe(points: np.ndarray, spec: FringeLayers, *, curve_ids=None, prot
     radius, color = np.ones((2, n, steps))
     fuzz = np.zeros((n, steps), np.float32)
     layer = np.full(n, -1, np.int32)
+    inv_scale = .105 / spec.head_radius
     tips = xyz[:, -1]
     chosen = np.all((tips >= spec.tip_min) & (tips < spec.tip_max), axis=1)
-    rows = np.flatnonzero(chosen & (tips[:, 2] < xyz[:, 0, 2] - 1.e-5))
+    rows = np.flatnonzero(chosen & (tips[:, 2] < xyz[:, 0, 2] - 1.e-5 / inv_scale))
     if protection is not None:
         rows = rows[np.any(protection[rows] < 1, axis=1)]
     if not len(rows):
@@ -95,11 +98,11 @@ def layer_fringe(points: np.ndarray, spec: FringeLayers, *, curve_ids=None, prot
     mid, low = _sample(q, t, .46), _sample(q, t, .72)
     # Local frame at the middle of each lock. Use one direction per curve
     # to avoid sign flips on sharply folded ends.
-    forward = np.column_stack((np.clip(mid[:, 0] * 7., -.7, .7), -np.ones(len(mid)),
-                               np.clip(mid[:, 2] * 4., 0., .4)))
+    forward = np.column_stack((np.clip(mid[:, 0] * (7. * inv_scale), -.7, .7), -np.ones(len(mid)),
+                               np.clip(mid[:, 2] * (4. * inv_scale), 0., .4)))
     forward /= np.linalg.norm(forward, axis=1, keepdims=True)
     tangent = low - mid
-    tangent /= np.maximum(np.linalg.norm(tangent, axis=1, keepdims=True), 1.e-10)
+    tangent /= np.maximum(np.linalg.norm(tangent, axis=1, keepdims=True), 1.e-10 / inv_scale)
     across = np.cross(forward, tangent)
     across /= np.maximum(np.linalg.norm(across, axis=1, keepdims=True), 1.e-10)
     x = (.68 * mid + .32 * low) @ np.array([1., .19, .12])

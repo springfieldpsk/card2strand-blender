@@ -29,6 +29,7 @@ class StrandVolume:
     max_shift_mm: float = 23.0
     undercoat: float = 0.25
     flyaway_scale: float = 1.0
+    head_radius: float = 0.105  # metres
 
     def __post_init__(self):
         if type(self.bundle_size) is not int or not 2 <= self.bundle_size <= 1024:
@@ -40,6 +41,7 @@ class StrandVolume:
             not all(0.0 <= x <= 3.0 for x in factors)
             or not 0.0 < self.radius_scale <= 2.0
             or not 0.0 < self.max_shift_mm < np.inf
+            or not 0.0 < self.head_radius < np.inf
             or not 0.0 <= self.wisp_fraction <= 0.25
             or not 0.0 <= self.undercoat <= 1.0
         ):
@@ -126,9 +128,10 @@ def _frame(g):
 
 def _volume(q, spec, layers, rng):
     n, m, _ = q.shape
+    ref_scale = spec.head_radius / 0.105
     arc = np.pad(np.linalg.norm(np.diff(q, axis=1), axis=2).cumsum(1), ((0, 0), (1, 0)))
     length = arc[:, -1:].copy()
-    arc /= np.maximum(length, 0.001)
+    arc /= np.maximum(length, 0.001 * ref_scale)
     lin = np.linspace(0.0, 1.0, m)[None, :]
     aligned = _sample(q, arc, lin)
     # Use actual trajectories, including length, rather than atlas strip IDs.
@@ -144,11 +147,11 @@ def _volume(q, spec, layers, rng):
     parent = _branch(group[:, [m // 3, 2 * m // 3, -1]].reshape(count, -1), max(1, round(count / 6)))
     for _ in range(2):
         group[:, 1:-1] = 0.5 * group[:, 1:-1] + 0.25 * (group[:, :-2] + group[:, 2:])
-    axis, side = _frame(group)
+    axis, side = _frame(group / ref_scale)
     center = group[labels]
     axis, side = axis[labels], side[labels]
     t = lin
-    length_factor = np.clip(length / 150.0, 0.35, 3.15)
+    length_factor = np.clip(length / (150.0 * ref_scale), 0.35, 3.15)
     amp = length_factor**0.87
     tip = _ease((t - 0.57) / 0.43)
     enter = _ease((t - 0.07) / 0.36)
@@ -164,7 +167,8 @@ def _volume(q, spec, layers, rng):
     # then splits into its own direction as it approaches the free end.
     drift = 1.34 * np.sin(phase) + 0.96 * np.sin(lock) + 0.54 * turn + 1.58 * curl * tip
     rise = 0.77 + 0.81 * np.cos(phase) + 0.84 * np.cos(lock) + 0.64 * height + 0.5 * lift
-    pull = center - aligned
+    # Compute the clump limit and all lateral offsets in reference millimetres.
+    pull = (center - aligned) / ref_scale
     clump = (0.16 + 0.33 * tip + 0.07 * bias) * spec.clump
     close = np.maximum(np.linalg.norm(pull, axis=2) / amp, 1.0e-6)
     clump = clump * np.minimum(1.0, 3.65 / close)
@@ -182,8 +186,8 @@ def _volume(q, spec, layers, rng):
     # Keep a spreading underlayer through the back of the head to bridge panel seams.
     fill = (
         (free > 1.0 - 2.0 * spec.undercoat)
-        * _ease((aligned[..., 1] - 10.0) / 55.0)
-        * _ease((aligned[..., 2] + 186.0) / 96.0)
+        * _ease((aligned[..., 1] - 10.0 * ref_scale) / (55.0 * ref_scale))
+        * _ease((aligned[..., 2] + 186.0 * ref_scale) / (96.0 * ref_scale))
     )
     base = (2.15 * np.sin(3.8 * t + 3.3 * x) + 1.65 * y) * amp
     d += (base - d) * fill
@@ -194,7 +198,7 @@ def _volume(q, spec, layers, rng):
     release = amp * accent * ease * spec.flyaway_scale
     d += (3.4 * np.sin((w + 0.8) * np.pi + 3.9 * t) + 4.2 * x) * release
     h += (3.1 + 2.2 * y) * release
-    raw = (side * d[..., None] + axis * h[..., None]) * enter[..., None]
+    raw = (side * d[..., None] + axis * h[..., None]) * enter[..., None] * ref_scale
     # Length variation is sampled along the original spline, preserving curl.
     extra = 0.042 * cut + 0.014 * end + 0.010 * w - 0.012 - 0.016 * (layers[:, None] == 1)
     shift = np.clip(extra, -0.098, 0.041) * spec.stagger
@@ -232,7 +236,7 @@ def volume_offsets(
     if any(a.shape != (n,) or a.dtype.kind not in "iu" for a in (layers, ids)) or len(np.unique(ids)) != n:
         raise ValueError("Expected a unique integer ID and an integer layer per strand")
     seg = np.linalg.norm(np.diff(q, axis=1), axis=2)
-    if np.any(seg < 1.0e-6):
+    if np.any(seg < 1.0e-6 * (spec.head_radius / 0.105)):
         raise ValueError("Collapse coincident control points before binding")
     mask = _ease((np.arange(m, dtype=float) - 2) / 3)[None, :]
     if protection is not None:
