@@ -2,6 +2,7 @@
 import numpy as np
 
 from .crown import fit_dome
+from .geometry import TriangleMeshQuery, _barycentric_weights_batch
 from .guides import resample
 from .silhouette import smooth
 
@@ -111,8 +112,9 @@ def _variation(rng, t, knots):
     return samples[i] + (samples[i+1]-samples[i])*smooth(x-i)
 
 
-def weave(paths, *, width, pitch, per_path, seed, head_radius, variation=0., end_stagger=0.):
-    """Three distinct bundles follow a figure-eight with over/under crossings."""
+def weave(paths, *, width, pitch, per_path, seed, head_radius, variation=0., end_stagger=0.,
+          return_spines=False):
+    """Weave three plies, optionally retaining each guide before fibre staggering."""
     if per_path < 3 or width <= 0 or pitch <= 0 or not paths:
         raise ValueError("Braid needs positive width, pitch, three fibres and an open path.")
     lengths = [np.linalg.norm(np.diff(path,axis=0),axis=1).sum() for path in paths]
@@ -129,9 +131,12 @@ def weave(paths, *, width, pitch, per_path, seed, head_radius, variation=0., end
         end_rng = np.random.default_rng(seed+211)
     bunch = np.arange(per_path) % 3
     positions, tones, widths, labels = [], [], [], []
+    spines = []
     taper = .48+.52*smooth(np.minimum(t,1-t)/.09)
     for i, guide in enumerate(paths):
         path = resample(guide, steps)
+        if return_spines:
+            spines.append(path)
         side, normal = _transport(path,np.array([0.,0.,.30*head_radius]))
         # Preserve individual fibres within a bundle, including at crossovers.
         distance = t
@@ -185,5 +190,65 @@ def weave(paths, *, width, pitch, per_path, seed, head_radius, variation=0., end
         tones.append(tone)
         widths.append(fibre_width)
         labels.append(bunch+3*i)
-    return dict(positions=np.vstack(positions), tone=np.vstack(tones), width=np.vstack(widths),
-                bundle_id=np.concatenate(labels).astype(np.int32), cycles=cycles)
+    result = dict(positions=np.vstack(positions), tone=np.vstack(tones), width=np.vstack(widths),
+                  bundle_id=np.concatenate(labels).astype(np.int32), cycles=cycles)
+    if return_spines:
+        result["spines"] = np.asarray(spines, dtype=np.float64)
+        result["path_id"] = np.repeat(np.arange(len(paths), dtype=np.int32), per_path)
+    return result
+
+
+def bind_braid_spines(spines, cards) -> dict:
+    """Bind each head-local guide sample once for all three plies.
+
+    Index the returned arrays by weave's path_id to share Surface Follow anchors.
+    The difference between woven positions and spine_base gives the fibre offsets
+    to project onto the lift, drift and extension axes.
+    """
+    spines = np.asarray(spines, dtype=np.float64)
+    if spines.ndim != 3 or spines.shape[-1] != 3:
+        raise ValueError("Braid spines must have shape (paths, steps, 3).")
+    shape = spines.shape[:2]
+    vertices, triangles, indices = [], [], []
+    offset = 0
+    for card in cards:
+        vertices.append(card.vertices)
+        triangles.append(np.asarray(card.faces, dtype=np.int32) + offset)
+        indices.append(card.source_indices if card.source_indices is not None
+                       else offset + np.arange(len(card.vertices), dtype=np.int32))
+        offset += len(card.vertices)
+    if not any(len(f) for f in triangles):
+        raise ValueError("Braid binding requires at least one source triangle.")
+    verts = np.vstack(vertices).astype(np.float64, copy=False)
+    faces = np.vstack(triangles)
+    src_ids = np.concatenate(indices).astype(np.int32, copy=False)
+
+    # Both NumPy projections guard squared double areas at 1e-16. Work in
+    # smaller units if a fine tessellation would trip that absolute cutoff.
+    a, b, c = verts[faces].transpose(1, 0, 2)
+    area2 = np.linalg.norm(np.cross(b-a, c-a), axis=1)
+    valid = area2 > 0.
+    if not valid.any():
+        raise ValueError("Braid binding requires a non-degenerate source triangle.")
+    faces = faces[valid]
+    smallest = area2[valid].min()
+    scale = np.sqrt(smallest) if smallest <= 1.e-8 else 1.
+    if scale != 1.:
+        verts = verts / scale
+        spines = spines / scale
+
+    query = TriangleMeshQuery(verts, faces)
+    cp, _, _, fids = query.nearest_surface(spines.reshape(-1, 3))
+    tri = faces[fids]
+    a, b, c = verts[tri].transpose(1, 0, 2)
+    _, v, w = _barycentric_weights_batch(cp, a, b, c)
+
+    # The outer Mix leaves (1-w) for the edge, so B's final weight is v.
+    face_t = np.clip(w, 0., 1.)
+    edge_t = np.where(1. - w > 1.e-12, v / np.maximum(1. - w, 1.e-12), 0.)
+    return dict(edge_a=src_ids[tri[:, 0]].reshape(shape),
+                edge_b=src_ids[tri[:, 1]].reshape(shape),
+                face_c=src_ids[tri[:, 2]].reshape(shape),
+                edge_t=np.clip(edge_t, 0., 1.).reshape(shape).astype(np.float32),
+                face_t=face_t.reshape(shape).astype(np.float32),
+                spine_base=cp.reshape(spines.shape) * scale)

@@ -21,6 +21,22 @@ def frame(vertices):
 
 
 def _supports(layout):
+    targets = ((-.68, -.23, .99), (.68, -.23, .99), (0, .66, 1.02))
+    # Keep the rigid frame on one skinning island whenever it spans the crown.
+    for card in sorted(layout.cap, key=lambda c: (-len(c.vertices), c.island_id)):
+        if len(card.vertices) < 3:
+            continue
+        delta = card.vertices[:, None, :] / layout.radius - targets
+        distance = np.sum(delta**2, axis=2)
+        anchors = np.argmin(distance, axis=0)
+        if np.any(distance[anchors, np.arange(3)] > .85**2):
+            continue
+        ids = card.source_indices[anchors]
+        tri = card.vertices[anchors]
+        if (len(set(ids)) == 3 and
+                np.linalg.norm(np.cross(tri[1]-tri[0], tri[2]-tri[0])) >= .15 * layout.radius**2):
+            return ids, tri
+
     # Prefer the fitted cap surface over roots belonging to loose length panels.
     cards = layout.cap + layout.main
     points = np.vstack([c.vertices for c in cards])
@@ -29,7 +45,7 @@ def _supports(layout):
     cost = np.zeros(len(points))
     cost[base:] = .08
     anchors = []
-    for target in ((-.68, -.23, .99), (.68, -.23, .99), (0, .66, 1.02)):
+    for target in targets:
         distance = np.sum((points / layout.radius - target)**2, axis=1)
         anchors.append(int(np.argmin(distance + cost)))
     tri = points[anchors]
