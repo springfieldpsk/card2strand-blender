@@ -146,6 +146,86 @@ def clear_surface(points, radii, surface, sign, gap, radius):
     return result
 
 
+def _drape_deficit(points, radii, surface, sign, gap):
+    """Project each quarter-segment constraint onto both incident knots."""
+    needed = np.zeros(points.shape[:2], dtype=points.dtype)
+    for f in (0., .25, .5, .75):
+        if f:
+            q = points[:, :-1]*(1-f) + points[:, 1:]*f
+            width = radii[:, :-1]*(1-f) + radii[:, 1:]*f
+        else:
+            q, width = points, radii
+        deficit = surface(q) + gap + width - sign*q[..., 1]
+        if f:
+            np.maximum(needed[:, :-1], deficit, out=needed[:, :-1])
+            np.maximum(needed[:, 1:], deficit, out=needed[:, 1:])
+        else:
+            np.maximum(needed, deficit, out=needed)
+    return needed
+
+
+def drape_surface(points, radii, surface, normal_lookup, sign, gap, radius, strength=1.0):
+    """Lift penetrating locks over a garment, keeping their bind roots fixed."""
+    if strength <= 0.:
+        return points.copy()
+    needed = _drape_deficit(points, radii, surface, sign, gap)
+    hit = needed.max(1) > 0.
+    if not hit.any():
+        return points
+    p = points[hit]
+    needed = needed[hit]
+    # Orient before filtering so opposite windings on a lining cannot cancel.
+    n = np.array(normal_lookup(p), dtype=p.dtype, copy=True)
+    n[n[..., 1]*sign < 0.] *= -1.
+    for _ in range(5):
+        # Reflect the stencil at the ends so a single noisy end normal
+        # cannot seed a lateral kick in the displacement filter.
+        ends = .5*(n[:, [0, -1]] + n[:, [1, -2]])
+        n[:, 1:-1] = .25*(n[:, :-2] + 2*n[:, 1:-1] + n[:, 2:])
+        n[:, [0, -1]] = ends
+        n = _unit(n)
+    n[..., 2] = np.maximum(n[..., 2], -.15)
+    # The axial share is at least .35, even for a tangent or missing normal.
+    blend = .65*strength
+    d = blend*n
+    d[..., 1] += sign*(1.-blend)
+    d = _unit(d)
+    boost = np.minimum(1.35, 1./np.maximum(.55, np.abs(d[..., 1])))
+    lower = np.minimum(needed*boost, radius*.85)
+    lower[:, 0] = 0.
+
+    # A full Y compensation alone would flare just as far as clear_surface
+    # on a 45-degree slope. Probe the lateral/lift component at unchanged Y.
+    # On a plane, scale by the fraction of predicted clearance actually
+    # needed. Never shorten a push whose magnitude was capped too early.
+    probe = p.copy()
+    probe[..., ::2] += d[..., ::2]*lower[..., None]
+    remaining = _drape_deficit(probe, radii[hit], surface, sign, gap)
+    closing = lower*np.abs(d[..., 1]) + np.maximum(0., needed-remaining)
+    lower *= np.divide(needed, closing, out=np.ones_like(needed), where=closing > needed)
+
+    u = lower.copy()
+    for _ in range(min(96, 2*points.shape[1])):
+        u[:, 1:-1] = np.maximum(lower[:, 1:-1], .5*(u[:, :-2]+u[:, 2:]))
+        u[:, -1] = np.maximum(lower[:, -1], u[:, -2]*.99)
+    arc = np.cumsum(np.linalg.norm(np.diff(p, axis=1), axis=2), axis=1)
+    # Smooth the vector, including changes of direction over a sloped edge.
+    delta = d*u[..., None]
+    for _ in range(2):
+        delta[:, 1:-1] = .25*(delta[:, :-2] + 2*delta[:, 1:-1] + delta[:, 2:])
+    delta[:, -1] = .65*delta[:, -1] + .35*delta[:, -2]
+    # Maintain the minimum lift along the filtered normal and the push cap.
+    # Apply the root taper last so diffusion cannot flatten its quadratic rise.
+    shortfall = np.maximum(0., lower - np.sum(delta*d, axis=2))
+    delta += shortfall[..., None]*d
+    cap = .85*radius
+    delta *= (cap / np.maximum(cap, np.linalg.norm(delta, axis=2)))[..., None]
+    delta[:, 1:] *= np.minimum(1., arc / (.28*radius))[:, :, None]**2
+    result = points.copy()
+    result[hit, 1:] += delta[:, 1:]
+    return result
+
+
 def limit_bends(base, target):
     """Back off individual corrections that create kinks or collapsed steps."""
     result = target.copy()

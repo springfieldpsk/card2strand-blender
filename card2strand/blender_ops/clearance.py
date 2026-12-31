@@ -2,7 +2,8 @@
 import numpy as np
 from mathutils.bvhtree import BVHTree
 
-from ..core.guides import clear_surface, detour, restore_length
+from ..core.geometry import _barycentric_weights_batch, compute_angle_weighted_normals
+from ..core.guides import clear_surface, detour, drape_surface, restore_length
 from .mesh_extract import extract_simple_mesh_world
 
 
@@ -24,8 +25,39 @@ class Envelope:
             triangles.append(f+start)
             start += len(v)
         v = np.concatenate(vertices)
+        tris = np.concatenate(triangles)
+        self.vertices, self.triangles = v, tris
+        self.face_nrm = self.vert_nrm = None
         self.lo, self.hi = v.min(0), v.max(0)
-        self.tree = BVHTree.FromPolygons(v.tolist(), np.concatenate(triangles).tolist(), all_triangles=True)
+        self.tree = BVHTree.FromPolygons(v.tolist(), tris.tolist(), all_triangles=True)
+
+    def surface_normals(self, points) -> np.ndarray:
+        """Nearest face normals, using angle-weighted pseudonormals at seams."""
+        if self.face_nrm is None:
+            self.face_nrm, self.vert_nrm = compute_angle_weighted_normals(self.vertices, self.triangles)
+        query = points.reshape(-1, 3)
+        result = np.zeros(query.shape, np.float32)
+        find = self.tree.find_nearest
+        for start in range(0, len(query), 16384):
+            chunk = query[start:start+16384]
+            closest = np.empty(chunk.shape, float)
+            faces = np.full(len(chunk), -1, np.int32)
+            for i, pt in enumerate(chunk.tolist()):
+                hit = find(pt)
+                if hit is not None and hit[2] is not None:
+                    closest[i], faces[i] = hit[0], hit[2]
+            rows = np.flatnonzero(faces >= 0)
+            ids = faces[rows]
+            tri = self.triangles[ids]
+            a, b, c = self.vertices[tri].astype(float).transpose(1, 0, 2)
+            weights = np.column_stack(_barycentric_weights_batch(closest[rows], a, b, c))
+            normals = self.face_nrm[ids]
+            edge = weights.min(1) <= 1.e-4
+            smooth = (weights[edge, :, None]*self.vert_nrm[tri[edge]]).sum(1)
+            length = np.linalg.norm(smooth, axis=1, keepdims=True)
+            normals[edge] = np.where(length > 1.e-12, smooth/np.maximum(length, 1.e-12), normals[edge])
+            result[start+rows] = normals
+        return result.reshape(points.shape)
 
     def open_roots(self, paths, skull_radius=0.):
         # Reject intersections before committing the triangle anchors.
@@ -113,24 +145,61 @@ class Envelope:
         pitch = max(radius/72, (hi-lo).max()/650, 1.e-6)
         lo -= pitch*3
         nx, nz = np.ceil((hi-lo)/pitch).astype(int)+4
-        depth = np.full((nx, nz), -np.inf, np.float32)
         start = float(self.hi[1]+pitch if sign == 1 else self.lo[1]-pitch)
         direction = (0., -sign, 0.)
+        xs = (lo[0]+np.arange(nx)*pitch).tolist()
         zs = (lo[1]+np.arange(nz)*pitch).tolist()
-        for i, x in enumerate((lo[0]+np.arange(nx)*pitch).tolist()):
-            for j, z in enumerate(zs):
-                hit = self.tree.ray_cast((x, start, z), direction)[0]
+        raw = np.full((nx+2, nz+2), -np.inf, np.float32)
+        depth = np.full((nx, nz), -np.inf, np.float32)
+        cast = np.zeros((nx, nz), bool)
+        ready = np.zeros_like(cast)
+
+        def fill(occupied):
+            # Every requested centre needs exactly its clipped 3x3 footprint.
+            # Cache misses too, so overlapping footprints never recast a ray.
+            padded = np.pad(occupied, 1)
+            ring = np.logical_or.reduce([padded[i:i+nx, j:j+nz] for i in range(3) for j in range(3)])
+            ix, iz = np.nonzero(ring & ~cast)
+            ray_cast = self.tree.ray_cast
+            for i, j in zip(ix.tolist(), iz.tolist()):
+                hit = ray_cast((xs[i], start, zs[j]), direction)[0]
                 if hit is not None:
-                    depth[i, j] = sign*hit.y
-        # Conservative footprint covering narrow seams between triangles.
-        padded = np.pad(depth, 1, constant_values=-np.inf)
-        depth = np.maximum.reduce([padded[i:i+nx, j:j+nz] for i in range(3) for j in range(3)])
+                    raw[i+1, j+1] = sign*hit.y
+            cast[ix, iz] = True
+            ix, iz = np.nonzero(occupied)
+            depth[ix, iz] = np.maximum.reduce([raw[ix+i, iz+j] for i in range(3) for j in range(3)])
+            ready[ix, iz] = True
+
+        # Detour keeps Z fixed. Mark the union of horizontal search intervals
+        # with a difference array, including strands starting outside the grid.
+        ix, iz = np.rint((xz-lo)/pitch).astype(np.int32).T
+        valid = (iz >= 0) & (iz < nz) & (xz[:, 1] <= ceiling)
+        ix, iz = ix[valid], iz[valid]
+        if np.isfinite(ceiling):
+            pad = int(np.ceil(.72*radius/pitch))
+            spans = np.zeros((nx+1, nz), np.int32)
+            np.add.at(spans, ((ix-pad).clip(0, nx), iz), 1)
+            np.add.at(spans, ((ix+pad+1).clip(0, nx), iz), -1)
+            occupied = spans[:-1].cumsum(0) > 0
+        else:
+            occupied = np.zeros_like(ready)
+            inside = (ix >= 0) & (ix < nx)
+            occupied[ix[inside], iz[inside]] = True
+        fill(occupied)
 
         def lookup(q):
             ix, iz = np.rint((q[..., ::2]-lo)/pitch).astype(np.int32).transpose(2, 0, 1)
             valid = (ix >= 0) & (ix < nx) & (iz >= 0) & (iz < nz) & (q[..., 2] <= ceiling)
             result = np.full(ix.shape, -np.inf, np.float32)
-            result[valid] = depth[ix[valid], iz[valid]]
+            x, z = ix[valid], iz[valid]
+            # Quarter samples, length trimming and 3D draping can reach new
+            # rows. Complete their footprints before returning any depth.
+            missing = ~ready[x, z]
+            if missing.any():
+                extra = np.zeros_like(ready)
+                extra[x[missing], z[missing]] = True
+                fill(extra)
+            result[valid] = depth[x, z]
             return result
         return lookup
 
@@ -155,13 +224,13 @@ def colliders(settings, source, center, rotation):
     return face, clothing
 
 
-def intersection_report(settings, positions, main, braid=None):
+def intersection_counts(settings, positions, main, braid=None):
     """Evaluate every selected mesh separately, including any head accessories."""
     targets = [settings.collider_mesh] if settings.collider_mesh else []
     if settings.collision_collection:
         targets.extend(o for o in settings.collision_collection.all_objects
                        if o.type == 'MESH' and o != settings.collider_mesh)
-    results = []
+    results = {}
     for obj in targets:
         mesh = extract_simple_mesh_world(obj)
         if not mesh:
@@ -170,16 +239,21 @@ def intersection_report(settings, positions, main, braid=None):
         roots = envelope.crossings(positions[:main, :4], 1.e-7)
         shafts = envelope.crossings(positions[:main, 3:], 1.e-7)
         caps = envelope.crossings(positions[main:], 1.e-7)
-        line = f"{obj.name} {(roots | shafts).sum()} / {shafts.sum()} / {caps.sum()}"
+        counts = ((roots | shafts).sum(), shafts.sum(), caps.sum())
         if braid is not None:
-            line += f" / {envelope.crossings(braid, 1.e-7).sum()}"
-        results.append(line)
+            counts += (envelope.crossings(braid, 1.e-7).sum(),)
+        results[obj.name] = counts
     if not results:
         raise ValueError("Choose a head collider or a collection of body and clothing meshes.")
-    return " | ".join(results)
+    return results
 
 
-def avoid(points, radii, radius, gap, face, clothing, height):
+def intersection_report(settings, positions, main, braid=None):
+    counts = intersection_counts(settings, positions, main, braid)
+    return " | ".join(f"{name} " + " / ".join(map(str, row)) for name, row in counts.items())
+
+
+def avoid(points, radii, radius, gap, face, clothing, height, *, shoulder_drape=0.):
     result = points.copy()
 
     def solve(mask, envelope, side, ceiling=np.inf):
@@ -190,7 +264,11 @@ def avoid(points, radii, radius, gap, face, clothing, height):
         if lookup is not None:
             if np.isfinite(ceiling):
                 steered = detour(paths, lookup, side, gap, radius, ceiling)
-                clear = clear_surface(steered, radii[mask], lookup, side, gap, radius)
+                if shoulder_drape > 0.:
+                    clear = drape_surface(steered, radii[mask], lookup, envelope.surface_normals,
+                                          side, gap, radius, strength=shoulder_drape)
+                else:
+                    clear = clear_surface(steered, radii[mask], lookup, side, gap, radius)
                 paths = restore_length(paths, clear)
                 # Trimming can move knots across the panel boundary. Recheck
                 # interior samples on the new segments before storing offsets.
