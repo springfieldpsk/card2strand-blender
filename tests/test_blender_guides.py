@@ -50,6 +50,8 @@ def main():
     scene.collection.children.link(group)
     group.objects.link(panel)
     s.collision_collection = group
+    # This test rotates the cards independently of the panel after binding.
+    s.live_collision = False
     assert bpy.ops.card2strand.generate() == {"FINISHED"}
     hair = s.export_curves_obj
     p = _evaluated(hair)

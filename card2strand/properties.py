@@ -109,6 +109,9 @@ class Card2StrandSettings(bpy.types.PropertyGroup):
         ("AUTO", "Detect Crown Band", "Look for a distinct arch joining the temples"),
         ("CURVE", "Curve Object", "Weave over each open spline in head space"),
         ("OFF", "Off", "Skip the separate plait")])
+    braid_bind_mode: EnumProperty(name="Braid Binding", default="RIGID", items=[
+        ("RIGID", "Skull Rigid", "Follow the three-anchor upper scalp frame for headband braids"),
+        ("SURFACE", "Deformable Cards", "Anchor the braid spine onto deforming hair cards so hanging braids bend in animation")])
     braid_object: PointerProperty(name="Braid Path", type=bpy.types.Object, poll=_poll_guide)
     braid_width: FloatProperty(name="Width / Head Radius", min=.02, max=.6, default=.20)
     braid_pitch: FloatProperty(name="Pitch / Head Radius", min=.12, max=2., default=.46)
@@ -125,9 +128,19 @@ class Card2StrandSettings(bpy.types.PropertyGroup):
     guide_radius_mm: FloatProperty(name="Influence (mm)", min=.1, max=500., default=35.)
     guide_object: PointerProperty(name="Guide Curves", type=bpy.types.Object, poll=_poll_guide)
     collision_collection: PointerProperty(name="Body / Clothing", type=bpy.types.Collection,
-        description="Mesh colliders below the head, evaluated once on Generate in the bind pose")
+        description="Mesh colliders below the head for bind clearance and optional live collision")
     collision_ceiling: FloatProperty(name="Upper Z / Head Radius", min=-5., max=1., default=-.56,
         description="Upper limit for body and clothing clearance in the local head frame")
+    shoulder_drape: FloatProperty(name="Shoulder Drape", min=0., max=1., default=.75,
+        description="Blend bind-pose clothing avoidance with 3D surface normals so locks drape over shoulders instead of flaring forward")
+    live_collision: BoolProperty(name="Live GN Collision", default=True,
+        description="Add a native Geometry Nodes per-frame collision pass using the selected colliders (no Python frame handlers)")
+    live_collision_viewport: BoolProperty(name="Collision in Viewport", default=True,
+        description="Evaluate live GN collision in the viewport (when off, runs at render and Alembic export time only)")
+    audit_frame_range: BoolProperty(name="Audit Frame Range", default=False,
+        description="Sample binding and intersection audits across the scene frame range and report the worst frame")
+    audit_samples: IntProperty(name="Audit Frames", default=5, min=2, max=64,
+        description="Number of evenly spaced frames sampled when auditing a frame range")
     color_calibration: FloatProperty(name="Auto Color", min=0., max=1., default=1.)
     color_ev: FloatProperty(name="Color Exposure (EV)", min=-4., max=4., default=0.)
     color_saturation: FloatProperty(name="Color Saturation", min=0., max=3., default=1.)

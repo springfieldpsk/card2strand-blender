@@ -18,7 +18,7 @@ from .blender_ops import (
 from .blender_ops.curves_builder import previous_output, remove_output, braid_of
 from .blender_ops.live_groom import audit_live, generate_live, _evaluated, _read
 from .blender_ops.guide_curves import editable_guides
-from .blender_ops.clearance import intersection_report
+from .blender_ops.clearance import intersection_counts, intersection_report
 from .core.regions import estimate_origin, head_layout
 from .core.pigment import calibrate
 from .core import (
@@ -240,6 +240,32 @@ class CARD2STRAND_OT_density(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def _audit_frames(scene, settings) -> list[int]:
+    if not settings.audit_frame_range:
+        return [scene.frame_current]
+    samples = np.linspace(scene.frame_start, scene.frame_end, max(2, settings.audit_samples))
+    return sorted(set(np.rint(samples).astype(int).tolist()))
+
+
+def _sample_range(scene, frames, measure):
+    current, subframe = scene.frame_current, scene.frame_subframe
+    results = {}
+    try:
+        for f in frames:
+            scene.frame_set(f)
+            try:
+                results[f] = measure()
+            except ValueError as exc:
+                raise ValueError(f"F{f}: {exc}") from exc
+    finally:
+        scene.frame_set(current, subframe=subframe)
+    return results
+
+
+def _range_label(frames):
+    return f"F{frames[0]}..{frames[-1]} ({len(frames)}f)"
+
+
 class CARD2STRAND_OT_audit(bpy.types.Operator):
     """Verify evaluated roots against the live cards and detect bends over 90 degrees"""
     bl_idname = "card2strand.audit"
@@ -249,10 +275,26 @@ class CARD2STRAND_OT_audit(bpy.types.Operator):
         settings = context.scene.card2strand
         try:
             obj = _resolve_curves_obj(context, settings)
-            settings.last_status = audit_live(obj)
-            braid = braid_of(obj)
-            if braid:
-                settings.last_status += " | Braid " + audit_live(braid)
+            frames = _audit_frames(context.scene, settings)
+            if len(frames) == 1:
+                settings.last_status = audit_live(obj)
+                braid = braid_of(obj)
+                if braid:
+                    settings.last_status += " | Braid " + audit_live(braid)
+            else:
+                child = braid_of(obj) if obj else None
+                targets = [obj, child] if child else [obj]
+                samples = _sample_range(context.scene, frames,
+                                        lambda: [audit_live(o, metrics=True) for o in targets])
+                parts = [_range_label(frames)]
+                for i in range(len(targets)):
+                    worst = max(frames, key=lambda f: samples[f][i][1])
+                    label, error, _ = samples[worst][i]
+                    minimum = min(rows[i][2] for rows in samples.values())
+                    prefix = "Braid " if i else ""
+                    parts.append(f"{prefix}worst F{worst} | {label} {error:.4f} mm | "
+                                 f"0 folds | min segment {minimum:.3f} mm")
+                settings.last_status = " | ".join(parts)
         except Exception as exc:
             settings.last_status = str(exc)
             self.report({"ERROR"}, str(exc))
@@ -261,8 +303,21 @@ class CARD2STRAND_OT_audit(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def _world_points(context, obj):
+    matrix = np.array(obj.evaluated_get(context.evaluated_depsgraph_get()).matrix_world)
+    positions = _evaluated(obj) @ matrix[:3, :3].T + matrix[:3, 3]
+    if positions.shape[:2] != (len(obj.data.curves), obj["c2s_steps"]):
+        raise ValueError("Strand topology changed. Regenerate the hair.")
+    return positions
+
+
+def _crossing_score(row):
+    # After segment three is a subset of main. Use it only to break ties.
+    return row[0] + sum(row[2:]), row[1]
+
+
 class CARD2STRAND_OT_intersections(bpy.types.Operator):
-    """Count strand centreline crossings per mesh, including accessories, at the current frame"""
+    """Count strand centreline crossings per mesh, including accessories"""
     bl_idname = "card2strand.intersections"
     bl_label = "Check Intersections"
 
@@ -272,20 +327,31 @@ class CARD2STRAND_OT_intersections(bpy.types.Operator):
         try:
             if not obj or not obj.get("c2s_main"):
                 raise ValueError("Generate a Next Gen groom first.")
-            matrix = np.array(obj.evaluated_get(context.evaluated_depsgraph_get()).matrix_world)
-            positions = _evaluated(obj) @ matrix[:3, :3].T + matrix[:3, 3]
-            if positions.shape[:2] != (len(obj.data.curves), obj["c2s_steps"]):
-                raise ValueError("Strand topology changed. Regenerate the hair.")
             child = braid_of(obj)
-            braid = None
-            if child:
-                matrix = np.array(child.evaluated_get(context.evaluated_depsgraph_get()).matrix_world)
-                braid = _evaluated(child) @ matrix[:3, :3].T + matrix[:3, 3]
-            report = intersection_report(settings, positions, obj["c2s_main"], braid)
+            frames = _audit_frames(context.scene, settings)
+
+            def measure():
+                positions = _world_points(context, obj)
+                braid = _world_points(context, child) if child else None
+                report = intersection_report if len(frames) == 1 else intersection_counts
+                return report(settings, positions, obj["c2s_main"], braid)
+
             legend = bpy.app.translations.pgettext_iface("Main / after segment 3 / crown")
             if child:
                 legend += " / " + bpy.app.translations.pgettext_iface("Separate Braid")
-            settings.last_status = f"F{context.scene.frame_current} | {legend} | {report}"
+            if len(frames) == 1:
+                settings.last_status = f"F{context.scene.frame_current} | {legend} | {measure()}"
+            else:
+                samples = _sample_range(context.scene, frames, measure)
+                worst = {}
+                for f, counts in samples.items():
+                    for name, row in counts.items():
+                        if name not in worst or _crossing_score(row) > _crossing_score(worst[name][1]):
+                            worst[name] = f, row
+                parts = [_range_label(frames), f"worst {legend}"]
+                for name, (f, row) in worst.items():
+                    parts.append(f"{name} " + "/".join(map(str, row)) + f" (@F{f})")
+                settings.last_status = " | ".join(parts)
         except Exception as exc:
             settings.last_status = str(exc)
             self.report({"ERROR"}, str(exc))

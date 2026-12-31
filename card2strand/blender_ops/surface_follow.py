@@ -36,8 +36,46 @@ def _crown_position(node, attr, link, anchors, ordinary):
     return select.outputs[0]
 
 
-def attach_surface_follow(curves_obj, cards_obj):
-    """Build a library-overridable modifier and return its live offsets basis."""
+def _set_input(mod, identifier, value):
+    if hasattr(mod, "properties") and hasattr(mod.properties, "inputs"):
+        getattr(mod.properties.inputs, identifier).value = value
+    else:
+        mod[identifier] = value
+
+
+def set_live_collision_enabled(curves_obj, enabled: bool):
+    """Toggle the optional pass during binding. Older grooms have no switch."""
+    identifier = curves_obj.get("c2s_live_col_socket")
+    if not identifier:
+        return
+    for mod in curves_obj.modifiers:
+        if mod.type != "NODES" or not mod.node_group or not mod.node_group.get("c2s_generated"):
+            continue
+        socket = mod.node_group.interface.items_tree.get("Live Collision")
+        if socket and socket.identifier == identifier:
+            _set_input(mod, identifier, bool(enabled))
+            curves_obj.data.update_tag()
+            return
+
+
+def attach_surface_follow(
+    curves_obj,
+    cards_obj,
+    *,
+    live_collision: bool = False,
+    live_collision_viewport: bool = True,
+    head_collider=None,
+    clothing_collection=None,
+    head_center_obj=None,
+    clearance_m: float = 0.0025,
+    ceiling_z: float = -0.056,
+    head_radius: float = 0.105,
+):
+    """Build Surface Follow and return its pre-collision offsets basis.
+
+    Only supplied targets get a live pass. Without a head reference, the
+    curves object's origin and axes define the head frame.
+    """
     ng = bpy.data.node_groups.new(f"{curves_obj.name} • Surface Follow", "GeometryNodeTree")
     ng["c2s_generated"] = True
     mod = curves_obj.modifiers.new("Hair • Surface Follow", "NODES")
@@ -46,6 +84,20 @@ def attach_surface_follow(curves_obj, cards_obj):
         ng.interface.new_socket(name="Geometry", in_out=direction, socket_type="NodeSocketGeometry")
     cards_sock = ng.interface.new_socket(name="Hair Cards", in_out="INPUT", socket_type="NodeSocketObject")
     cards_sock.default_value = cards_obj
+    collision_inputs = {}
+    if live_collision and (head_collider is not None or clothing_collection is not None):
+        for name, kind, default in (
+            ("Live Collision", "Bool", True),
+            ("Viewport Collision", "Bool", bool(live_collision_viewport)),
+            ("Head Collider", "Object", head_collider),
+            ("Body / Clothing", "Collection", clothing_collection),
+            ("Head Center", "Object", head_center_obj),
+            ("Collision Clearance", "Float", float(clearance_m)),
+            ("Collision Ceiling Z", "Float", float(ceiling_z)),
+        ):
+            socket = ng.interface.new_socket(name=name, in_out="INPUT", socket_type="NodeSocket" + kind)
+            socket.default_value = default
+            collision_inputs[name] = socket
     link = ng.links.new
 
     def node(kind: str, x: float, y: float = 0.0):
@@ -235,21 +287,32 @@ def attach_surface_follow(curves_obj, cards_obj):
     link(invert.outputs[0], set_fin.inputs["Selection"])
     final = set_fin.outputs["Geometry"]
     if curves_obj.get("c2s_plait"):
-        # Keep the fine crossing pattern intact.
-        final = set_base.outputs["Geometry"]
+        # Rigid braids store the weave in crown_coord. Surface-bound plaits
+        # add it to the deformed spine. Neither should blur the crossings.
+        final = (set_base.outputs["Geometry"] if "crown_coord" in curves_obj.data.attributes
+                 else set_off.outputs["Geometry"])
     if "groom_delta" in curves_obj.data.attributes:
         groom = node("GeometryNodeSetPosition", 2100, 320)
         link(final, groom.inputs["Geometry"])
         link(capture.outputs["GroomDelta"], groom.inputs["Offset"])
         final = groom.outputs["Geometry"]
-    output = node("NodeGroupOutput", 2340, 320).inputs[0]
+    output_x = 2340
+    if collision_inputs:
+        final, output_x = _live_collision(
+            node, link, final, float(head_radius), head_center_obj is not None,
+            clothing_collection is not None, head_collider is not None,
+            "is_crown" in curves_obj.data.attributes,
+        )
+    output = node("NodeGroupOutput", output_x, 320).inputs[0]
     link(final, output)
 
-    if hasattr(mod, "properties") and hasattr(mod.properties, "inputs"):
-        getattr(mod.properties.inputs, cards_sock.identifier).value = cards_obj
-    else:
-        mod[cards_sock.identifier] = cards_obj
+    _set_input(mod, cards_sock.identifier, cards_obj)
     curves_obj["c2s_socket"] = cards_sock.identifier
+    if collision_inputs:
+        for socket in collision_inputs.values():
+            if socket.default_value is not None:
+                _set_input(mod, socket.identifier, socket.default_value)
+        curves_obj["c2s_live_col_socket"] = collision_inputs["Live Collision"].identifier
 
     # Capture the real axes used by Blender once, before displacement. No
     # approximation of Blur Attribute weights or transformed mesh normals.
@@ -278,3 +341,263 @@ def attach_surface_follow(curves_obj, cards_obj):
         for item in temporary:
             ng.nodes.remove(item)
     return axes
+
+
+def _live_collision(node, link, geometry, radius, has_center, clothing, face, has_crown):
+    """Append stateless outside-in ray tests and a scalar envelope per strand."""
+    # Lay out each pass from left to right. Keep the Repeat Zone body isolated
+    # from the ray fields so only the inexpensive scalar blur is iterated.
+    left = 2340
+
+    def make(kind, col, row, **settings):
+        n = node(kind, left + 210 * col, 320 - 275 * row)
+        for key, value in settings.items():
+            setattr(n, key, value)
+        return n
+
+    def plug(value, socket):
+        if isinstance(value, bpy.types.NodeSocket):
+            link(value, socket)
+        else:
+            socket.default_value = value
+
+    def math(op, a, b, col, row):
+        n = make("ShaderNodeMath", col, row, operation=op)
+        plug(a, n.inputs[0])
+        plug(b, n.inputs[1])
+        return n.outputs[0]
+
+    def vec(op, a, b, col, row):
+        n = make("ShaderNodeVectorMath", col, row, operation=op)
+        plug(a, n.inputs[0])
+        if b is not None:
+            plug(b, n.inputs["Scale"] if op == "SCALE" else n.inputs[1])
+        return n.outputs["Value" if op == "LENGTH" else "Vector"]
+
+    def boolean(op, a, b, col, row):
+        n = make("FunctionNodeBooleanMath", col, row, operation=op)
+        link(a, n.inputs[0])
+        if b is not None:
+            link(b, n.inputs[1])
+        return n.outputs[0]
+
+    def switch(kind, condition, off, on, col, row):
+        n = make("GeometryNodeSwitch", col, row, input_type=kind)
+        link(condition, n.inputs["Switch"])
+        plug(off, n.inputs["False"])
+        plug(on, n.inputs["True"])
+        return n.outputs[0]
+
+    def ramp(value, start, end, col, row):
+        n = make("ShaderNodeMapRange", col, row, interpolation_type="SMOOTHSTEP", clamp=True)
+        link(value, n.inputs["Value"])
+        n.inputs["From Min"].default_value = start
+        n.inputs["From Max"].default_value = end
+        n.inputs["To Min"].default_value = 0.
+        n.inputs["To Max"].default_value = 1.
+        return n.outputs["Result"]
+
+    def rotate(vector, rotation, col, row):
+        n = make("FunctionNodeRotateVector", col, row)
+        plug(vector, n.inputs["Vector"])
+        link(rotation, n.inputs["Rotation"])
+        return n.outputs["Vector"]
+
+    def neighbour(index, value, kind, fallback, col, row):
+        sample = make("GeometryNodeFieldAtIndex", col, row, domain="POINT", data_type=kind)
+        link(index.outputs["Point Index"], sample.inputs["Index"])
+        link(value, sample.inputs["Value"])
+        return switch("VECTOR" if kind == "FLOAT_VECTOR" else "FLOAT",
+                      index.outputs["Is Valid Offset"], fallback, sample.outputs["Value"], col+1, row)
+
+    def named(name, col, row, kind="FLOAT"):
+        n = make("GeometryNodeInputNamedAttribute", col, row, data_type=kind)
+        n.inputs["Name"].default_value = name
+        return n.outputs["Attribute"]
+
+    def store(geo, name, value, col):
+        n = make("GeometryNodeStoreNamedAttribute", col, 0, data_type="FLOAT", domain="POINT")
+        link(geo, n.inputs["Geometry"])
+        n.inputs["Name"].default_value = name
+        link(value, n.inputs["Value"])
+        return n.outputs["Geometry"]
+
+    def blur(value, iterations, weight, col, row):
+        n = make("GeometryNodeBlurAttribute", col, row, data_type="FLOAT")
+        link(value, n.inputs["Value"])
+        n.inputs["Iterations"].default_value = iterations
+        n.inputs["Weight"].default_value = weight
+        return n.outputs["Value"]
+
+    inputs = make("NodeGroupInput", 0, 2).outputs
+    viewport = make("GeometryNodeIsViewport", 0, -1).outputs[0]
+    render = boolean("NOT", viewport, None, 1, -1)
+    allowed = boolean("OR", inputs["Viewport Collision"], render, 2, -1)
+    run = boolean("AND", inputs["Live Collision"], allowed, 3, -1)
+    position = make("GeometryNodeInputPosition", 0, 1).outputs[0]
+    factor = make("GeometryNodeSplineParameter", 0, 5).outputs["Factor"]
+    strand_radius = make("GeometryNodeInputRadius", 0, 6).outputs[0]
+    gap = math("ADD", inputs["Collision Clearance"], strand_radius, 1, 6)
+    front_limit = -.03 * radius
+    rel = local = position
+    if has_center:
+        head = make("GeometryNodeObjectInfo", 1, 2, transform_space="RELATIVE")
+        link(inputs["Head Center"], head.inputs["Object"])
+        rel = vec("SUBTRACT", position, head.outputs["Location"], 2, 1)
+        inverse = make("FunctionNodeInvertRotation", 2, 3)
+        link(head.outputs["Rotation"], inverse.inputs["Rotation"])
+        local = rotate(rel, inverse.outputs["Rotation"], 3, 3)
+    xyz = make("ShaderNodeSeparateXYZ", 4, 3)
+    link(local, xyz.inputs[0])
+    root_ramp = ramp(factor, .06, .24, 3, 5)
+    if has_crown:
+        crown = named("is_crown", 3, 7, "BOOLEAN")
+        ordinary = boolean("NOT", crown, None, 4, 7)
+        root_ramp = math("MULTIPLY", root_ramp, ordinary, 5, 6)
+
+    # These fields resolve against the geometry entering each pass, including
+    # any garment correction already applied before the face rays.
+    forward = make("GeometryNodeOffsetPointInCurve", 4, 1)
+    forward.inputs["Offset"].default_value = 1
+    backward = make("GeometryNodeOffsetPointInCurve", 4, 2)
+    backward.inputs["Offset"].default_value = -1
+    next_p = neighbour(forward, position, "FLOAT_VECTOR", position, 5, 1)
+    midpoint = vec("SCALE", vec("ADD", position, next_p, 7, 1), .5, 8, 1)
+
+    def radial_direction(geo):
+        flat = vec("MULTIPLY", rel, (1., 1., 0.), 5, 4)
+        lower = math("GREATER_THAN", factor, .45, 5, 8)
+        root = math("LESS_THAN", factor, .15, 5, 9)
+        bias = math("MULTIPLY", root, .25, 6, 9)
+        weight = math("ADD", lower, bias, 7, 8)
+        weighted = vec("SCALE", flat, weight, 8, 6)
+        # Force the product to be evaluated at points *before* averaging.
+        # Otherwise Factor itself would be evaluated on the spline domain.
+        for col, domain in ((9, "POINT"), (10, "CURVE")):
+            field = make("GeometryNodeFieldOnDomain", col, 6, domain=domain, data_type="FLOAT_VECTOR")
+            link(weighted, field.inputs["Value"])
+            weighted = field.outputs["Value"]
+        length = vec("LENGTH", weighted, None, 11, 6)
+        short = math("LESS_THAN", length, 1.e-5, 12, 6)
+        unit = vec("NORMALIZE", weighted, None, 11, 7)
+        direction = switch("VECTOR", short, unit, (0., 1., 0.), 13, 6)
+        capture = make("GeometryNodeCaptureAttribute", 14, 0, domain="CURVE")
+        capture.capture_items.new("VECTOR", name="Outward")
+        link(geo, capture.inputs["Geometry"])
+        link(direction, capture.inputs["Outward"])
+        return capture.outputs["Geometry"], capture.outputs["Outward"]
+
+    def solve(geo, target, direction, *, facial):
+        nonlocal left
+        far = 2. * radius if facial else max(.35, 3.8 * radius)
+        limit = .35 * radius if facial else max(.10, 1.35 * radius)
+        # Reserve chord-to-arc clearance before diffusing the ray deficits.
+        clear = math("ADD", gap, .0015 if facial else .0022, 0, 6)
+        delta = vec("SCALE", direction, far, 0, 1)
+        inward = vec("SCALE", direction, -1., 0, 2)
+        distance = math("ADD", clear, far, 0, 3)
+        coord = xyz.outputs["Y" if facial else "Z"]
+        next_coord = neighbour(forward, coord, "FLOAT", coord, 0, 7)
+        mid_coord = math("MULTIPLY", math("ADD", coord, next_coord, 2, 7), .5, 3, 7)
+
+        def ray_deficit(query, level, row):
+            origin = vec("ADD", query, delta, 1, row)
+            ray = make("GeometryNodeRaycast", 2, row)
+            ray.label = "Knot" if row == 1 else "Midpoint"
+            link(target, ray.inputs["Target Geometry"])
+            link(origin, ray.inputs["Source Position"])
+            link(inward, ray.inputs["Ray Direction"])
+            link(distance, ray.inputs["Ray Length"])
+            depth = math("SUBTRACT", distance, ray.outputs["Hit Distance"], 3, row)
+            positive = math("MAXIMUM", depth, 0., 4, row)
+            bounded = math("MINIMUM", positive, limit, 5, row)
+            hit = switch("FLOAT", ray.outputs["Is Hit"], 0., bounded, 6, row)
+            if facial:
+                mask = math("LESS_THAN", level, front_limit, 5, row+1)
+            else:
+                below = math("SUBTRACT", inputs["Collision Ceiling Z"], level, 4, row+1)
+                mask = ramp(below, 0., max(.018, .24 * radius), 5, row+1)
+            return math("MULTIPLY", hit, mask, 7, row)
+
+        knot = ray_deficit(position, coord, 1)
+        mid = ray_deficit(midpoint, mid_coord, 4)
+        prev = neighbour(backward, mid, "FLOAT", 0., 8, 5)
+        both = math("MAXIMUM", mid, prev, 10, 4)
+        raw = math("MAXIMUM", knot, both, 11, 1)
+        if not facial:
+            # Give a peak one supporting knot on either side. Otherwise the
+            # final two blur passes can cut across a narrow garment edge.
+            before = neighbour(backward, raw, "FLOAT", 0., 12, 2)
+            after = neighbour(forward, raw, "FLOAT", 0., 12, 4)
+            support = math("MAXIMUM", before, after, 14, 2)
+            raw = math("MAXIMUM", raw, support, 15, 1)
+            left += 4 * 210
+
+        # Snapshot both point fields on the geometry carried through the zone.
+        # Each iteration diffuses outwards but cannot undercut the ray deficit.
+        initial = store(geo, "_c2s_uraw", raw, 12)
+        initial = store(initial, "_c2s_u", named("_c2s_uraw", 12, 2), 13)
+        start = make("GeometryNodeRepeatInput", 14, 0)
+        end = make("GeometryNodeRepeatOutput", 19, 0)
+        start.pair_with_output(end)
+        end.label = "Face envelope" if facial else "Clothing envelope"
+        start.inputs["Iterations"].default_value = 8 if facial else 12
+        link(initial, start.inputs["Geometry"])
+        smooth = blur(named("_c2s_u", 15, 1), 2, .85, 16, 1)
+        envelope = math("MAXIMUM", named("_c2s_uraw", 16, 2), smooth, 17, 1)
+        updated = store(start.outputs["Geometry"], "_c2s_u", envelope, 18)
+        link(updated, end.inputs["Geometry"])
+
+        # Keep the raw floor inside the zone. Reapplying it here would restore
+        # a sharp step where a ray crosses the edge of an open garment.
+        polished = blur(named("_c2s_u", 20, 1), 1 if facial else 2,
+                        .5 if facial else .55, 21, 1)
+        magnitude = math("MULTIPLY", polished, root_ramp, 23, 1)
+        ends = make("GeometryNodeCurveEndpointSelection", 20, 3)
+        ends.inputs["Start Size"].default_value = 4 if facial else 2
+        ends.inputs["End Size"].default_value = 0
+        movable = boolean("NOT", ends.outputs[0], None, 21, 3)
+        if facial:
+            # Prevent even the tail of the blur from reaching behind the face.
+            front = math("LESS_THAN", coord, front_limit, 21, 4)
+            movable = boolean("AND", movable, front, 22, 3)
+            # Fade the push at the temple. A binary cutoff alone can put the
+            # entire facial offset on one side of a single short segment.
+            fade = ramp(coord, front_limit, -.55 * radius, 22, 5)
+            magnitude = math("MULTIPLY", magnitude, fade, 23, 3)
+        push = make("GeometryNodeSetPosition", 25, 0)
+        push.label = "Face clearance" if facial else "Clothing clearance"
+        link(end.outputs["Geometry"], push.inputs["Geometry"])
+        link(movable, push.inputs["Selection"])
+        link(vec("SCALE", direction, magnitude, 24, 1), push.inputs["Offset"])
+        result = push.outputs["Geometry"]
+        for col, key in enumerate(("_c2s_u", "_c2s_uraw"), 26):
+            remove = make("GeometryNodeRemoveAttribute", col, 0)
+            remove.inputs["Name"].default_value = key
+            link(result, remove.inputs["Geometry"])
+            result = remove.outputs["Geometry"]
+        left += 28 * 210
+        return result
+
+    original = geometry
+    if clothing:
+        group = make("GeometryNodeCollectionInfo", 10, -2, transform_space="RELATIVE")
+        link(inputs["Body / Clothing"], group.inputs["Collection"])
+        group.inputs["Separate Children"].default_value = False
+        group.inputs["Reset Children"].default_value = False
+        realize = make("GeometryNodeRealizeInstances", 11, -2)
+        link(group.outputs["Instances"], realize.inputs["Geometry"])
+        geometry, radial = radial_direction(geometry)
+        left += 15 * 210
+        geometry = solve(geometry, realize.outputs["Geometry"], radial, facial=False)
+    else:
+        left += 9 * 210
+    if face:
+        collider = make("GeometryNodeObjectInfo", 0, -2, transform_space="RELATIVE")
+        link(inputs["Head Collider"], collider.inputs["Object"])
+        front = (0., -1., 0.)
+        if has_center:
+            front = rotate(front, head.outputs["Rotation"], 0, 5)
+        geometry = solve(geometry, collider.outputs["Geometry"], front, facial=True)
+    # A single lazy switch bypasses both expensive branches in the viewport.
+    return switch("GEOMETRY", run, original, geometry, 0, 0), left + 210

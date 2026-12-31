@@ -9,11 +9,40 @@ after export.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import bpy
 import numpy as np
+
+from .surface_follow import _set_input
+
+
+@contextmanager
+def _render_collision_preview(obj):
+    """Match the RENDER export when verification reads the viewport depsgraph."""
+    mod = obj.modifiers.get("Hair • Surface Follow")
+    if not obj.get("c2s_live_col_socket") or not mod or not mod.node_group:
+        yield
+        return
+    socket = mod.node_group.interface.items_tree.get("Viewport Collision")
+    if not socket:
+        yield
+        return
+    key = socket.identifier
+    enabled = (getattr(mod.properties.inputs, key).value
+               if hasattr(mod, "properties") and hasattr(mod.properties, "inputs") else mod[key])
+    if enabled:
+        yield
+        return
+    try:
+        _set_input(mod, key, True)
+        obj.data.update_tag()
+        yield
+    finally:
+        _set_input(mod, key, False)
+        obj.data.update_tag()
 
 
 def _attach_anim_time_tag(obj: bpy.types.Object) -> tuple[bpy.types.Modifier, bpy.types.NodeTree]:
@@ -96,7 +125,8 @@ def export_curves_to_alembic(
             raise RuntimeError("Alembic export was cancelled.")
         verified = None
         if verify_roundtrip:
-            verified = _verify_alembic_curves_in_scene(abc_path, curves_obj, f_start, f_end)
+            with _render_collision_preview(curves_obj):
+                verified = _verify_alembic_curves_in_scene(abc_path, curves_obj, f_start, f_end)
     finally:
         if temp_mod is not None and temp_mod.name in curves_obj.modifiers:
             curves_obj.modifiers.remove(temp_mod)

@@ -137,6 +137,7 @@ class CARD2STRAND_PT_main(bpy.types.Panel):
             for key in ("tail_gather", "tail_fullness", "tail_curl", "rear_fill", "braid_mode"):
                 col.prop(settings, key)
             if settings.braid_mode != "OFF":
+                col.prop(settings, "braid_bind_mode")
                 if settings.braid_mode == "CURVE":
                     col.prop(settings, "braid_object")
                 else:
@@ -158,9 +159,15 @@ class CARD2STRAND_PT_main(bpy.types.Panel):
             col.prop(settings, "collision_collection")
             if settings.collision_collection:
                 col.prop(settings, "collision_ceiling")
+                col.prop(settings, "shoulder_drape")
             if settings.collider_mesh or settings.collision_collection:
                 col.prop(settings, "collider_clearance_mm")
-                col.label(text="Bind pose only • regenerate after edits")
+                col.prop(settings, "live_collision")
+                if settings.live_collision:
+                    col.prop(settings, "live_collision_viewport")
+                    col.label(text="Live GN collision • no Python handlers")
+                else:
+                    col.label(text="Bind pose only • regenerate after edits")
 
         # 4. Color & Shading
         box = layout.box()
@@ -210,6 +217,9 @@ class CARD2STRAND_PT_main(bpy.types.Panel):
             box.label(text="Switch to Object Mode", icon="INFO")
         if live:
             box.prop(settings, "export_curves_obj", text="Result")
+            box.prop(settings, "audit_frame_range")
+            if settings.audit_frame_range:
+                box.prop(settings, "audit_samples")
             box.operator("card2strand.audit", icon="CHECKMARK")
             if settings.collider_mesh or settings.collision_collection:
                 box.operator("card2strand.intersections", icon="VIEWZOOM")

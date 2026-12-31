@@ -10,7 +10,7 @@ import numpy as np
 from ..core.color_sampling import sample_card_textures
 from ..core.fringe_layers import FringeLayers, layer_fringe
 from ..core.crown import comb_dome, frame, sample_crown_color, splice_roots, _supports
-from ..core.braid import band_card, braid_paths, weave
+from ..core.braid import band_card, bind_braid_spines, braid_paths, weave
 from ..core.silhouette import shape_back, smooth
 from ..core.guides import comb, limit_bends, resample
 from .clearance import avoid, colliders
@@ -18,7 +18,7 @@ from .guide_curves import read_guides
 from ..core.regions import BACK, CROWN, REGIONS, trace_regions
 from ..core.strand_volume import StrandVolume, project_volume, volume_offsets
 from .curves_builder import create_hair_curves_object, remove_output
-from .surface_follow import attach_surface_follow
+from .surface_follow import attach_surface_follow, set_live_collision_enabled
 
 
 def _topology(mesh):
@@ -69,7 +69,7 @@ def _quality(points):
     return lengths.min(1), cosine.min(1)
 
 
-def audit_live(obj):
+def audit_live(obj, *, metrics=False):
     """Recompute root anchors independently on the current evaluated source."""
     if obj is None or not obj.get("c2s_socket"):
         raise ValueError("Select a Next Gen output first.")
@@ -108,13 +108,33 @@ def audit_live(obj):
     points = _evaluated(obj)
     if points.shape[:2] != (len(roots), obj["c2s_steps"]):
         raise ValueError("Evaluated curves no longer match bind topology.")
-    error = float(np.linalg.norm(points[:, 0] - expected, axis=1).max() * 1000)
+    delta = points[:, 0] - expected
+    error = float(np.linalg.norm(delta, axis=1).max() * 1000)
+    label = "root error"
+    tolerance = .005
+    if obj.get("c2s_plait") and "crown_coord" not in data.attributes:
+        # All fibres of a path share one live frame. Fit its linear part
+        # without a translation so root stagger cannot bias the spine check.
+        label = "spine track error"
+        tolerance = 2.
+        error = max(0., error - 1000 * obj["c2s_braid_max_root_offset"])
+        paths = (_read(data, "braid_path") if "braid_path" in data.attributes
+                 else np.zeros(len(roots), np.int32))
+        local = np.column_stack([_read(data, k)[roots] for k in ("lift", "drift", "ext")])
+        for pid in np.unique(paths):
+            mask = paths == pid
+            offsets, observed = local[mask], delta[mask]
+            basis = np.linalg.lstsq(offsets, observed, rcond=None)[0]
+            residual = np.linalg.norm(observed - offsets @ basis, axis=1)
+            error = max(error, float(residual.max() * 1000))
     shortest, cosine = _quality(points)
     bends = int((cosine < 0).sum())
-    if error > .005 or bends or shortest.min() < .00001:
-        raise ValueError(f"Check bind pose: root error {error:.4f} mm, {bends} folded strands, "
+    if error > tolerance or bends or shortest.min() < .00001:
+        raise ValueError(f"Check bind pose: {label} {error:.4f} mm, {bends} folded strands, "
                          f"shortest segment {shortest.min() * 1000:.4f} mm.")
-    return f"root error {error:.4f} mm | 0 folds | min segment {shortest.min() * 1000:.3f} mm"
+    if metrics:
+        return label, error, float(shortest.min() * 1000)
+    return f"{label} {error:.4f} mm | 0 folds | min segment {shortest.min() * 1000:.3f} mm"
 
 
 def _style(points, settings, head_radius=0.105):
@@ -167,7 +187,7 @@ def _groom(obj, points, axes, trace, locks, settings, center, rotation, radius, 
         _write(obj.data, "tail_group", groups, "CURVE")
         obj["c2s_tail"] = int(groups.sum())
     clear = avoid(guided, trace["strand_radii"][:n], radius, .001*settings.collider_clearance_mm,
-                  *obstacles, radius*settings.collision_ceiling)
+                  *obstacles, radius*settings.collision_ceiling, shoulder_drape=settings.shoulder_drape)
     solved = limit_bends(base, clear)
     obj["c2s_guided"] = int((np.linalg.norm(guided-base, axis=2).max(1) > .00001).sum())
     obj["c2s_avoided"] = int((np.linalg.norm(clear-guided, axis=2).max(1) > .00001).sum())
@@ -252,7 +272,14 @@ def _bind(obj, source, trace, locks, layers, fuzz, settings, center, rotation, r
              settings.rear_fill or settings.tail_fullness or settings.tail_curl)
     if groom:
         data.attributes.new("groom_delta", "FLOAT_VECTOR", "POINT")
-    axes = attach_surface_follow(obj, source)
+    use_live = bool(settings.live_collision and (settings.collider_mesh or settings.collision_collection))
+    axes = attach_surface_follow(
+        obj, source, live_collision=use_live, live_collision_viewport=settings.live_collision_viewport,
+        head_collider=settings.collider_mesh, clothing_collection=settings.collision_collection,
+        head_center_obj=settings.head_center_obj, clearance_m=.001*settings.collider_clearance_mm,
+        ceiling_z=radius*settings.collision_ceiling, head_radius=radius)
+    if use_live:
+        set_live_collision_enabled(obj, False)
     base = _evaluated(obj)
     if np.max(np.abs(base[:, 0] - trace["positions"][:, 0])) > 5.e-6:
         raise ValueError("Surface Follow source differs from traced cards. Check modifiers and transforms.")
@@ -275,6 +302,13 @@ def _bind(obj, source, trace, locks, layers, fuzz, settings, center, rotation, r
         raise ValueError("Volume displaced the root anchors.")
     if count and any(obstacles):
         actual = _clear_crown(obj, actual, trace, n, center, rotation, radius, obstacles)
+    if use_live:
+        # Crown clearance may have deliberately translated a rigid crown.
+        rest_roots = actual[:, 0].copy()
+        set_live_collision_enabled(obj, True)
+        actual = _evaluated(obj)
+        if not np.array_equal(actual[:, 0], rest_roots):
+            raise ValueError("Live collision displaced the root anchors.")
     # A useful rest preview remains even if the modifier is disabled.
     data.attributes["position"].data.foreach_set("vector", actual.ravel())
     data.update_tag()
@@ -362,9 +396,11 @@ def _create_braid(parent, source, layout, center, rotation, trace, settings, col
     paths = braid_paths(layout, settings.braid_mode, guides, width, .001*settings.braid_outset)
     if not paths:
         return 0
+    surface = settings.braid_bind_mode == "SURFACE"
     woven = weave(paths, width=width, pitch=settings.braid_pitch*layout.radius,
                   per_path=settings.braid_strands, seed=settings.seed+73, head_radius=layout.radius,
-                  variation=settings.braid_variation, end_stagger=settings.braid_taper_stagger)
+                  variation=settings.braid_variation, end_stagger=settings.braid_taper_stagger,
+                  return_spines=surface)
     p = woven["positions"]
     n, steps = p.shape[:2]
     if guides and settings.braid_taper_stagger:
@@ -374,10 +410,15 @@ def _create_braid(parent, source, layout, center, rotation, trace, settings, col
         for plait, guide in zip(p.reshape(len(paths), -1, steps, 3), paths):
             correction = guide[0] - plait[:, 0].mean(0)
             plait += root_weight[:, None] * correction
-    ids, support = _supports(layout)
-    local = np.ascontiguousarray((p-support[0]) @ frame(support).T, dtype=np.float32)
     result = dict(positions=p @ rotation.T+center, strand_radii=.00052*settings.root_radius_mm*woven["width"],
-                  card_ids=np.full(n, -1), is_flyaway=np.zeros(n, bool), crown_coord=local, crown_support=support)
+                  card_ids=np.full(n, -1), is_flyaway=np.zeros(n, bool))
+    if surface:
+        binding = bind_braid_spines(woven["spines"], layout.main + layout.cap)
+        path_id = woven["path_id"]
+    else:
+        ids, support = _supports(layout)
+        local = np.ascontiguousarray((p-support[0]) @ frame(support).T, dtype=np.float32)
+        result.update(crown_coord=local, crown_support=support)
     if "strand_colors" in trace:
         global_rgb = np.median(trace["strand_colors"][:settings.n_strands:8], axis=(0, 1))
         braid_base = global_rgb
@@ -400,18 +441,41 @@ def _create_braid(parent, source, layout, center, rotation, trace, settings, col
     obj["c2s_topology"] = parent["c2s_topology"]
     obj["c2s_steps"] = steps
     data = obj.data
-    for key, index in zip(("edge_a","edge_b","face_c"), ids):
-        _write(data, key, np.full((n,steps), index, np.int32))
-    for key in ("edge_t", "face_t", "fuzz"):
-        _write(data, key, np.zeros((n,steps), np.float32))
+    zeros = np.zeros((n, steps), np.float32)
+    _write(data, "fuzz", zeros)
     _write(data, "hair_region", np.full(n, CROWN+1, np.int32), "CURVE")
     _write(data, "bundle_id", woven["bundle_id"], "CURVE")
     _write(data, "hair_tone", woven["tone"])
-    data.attributes.new("is_crown", "BOOLEAN", "CURVE").data.foreach_set("value", np.ones(n,bool))
-    data.attributes.new("crown_coord", "FLOAT_VECTOR", "POINT").data.foreach_set("vector", local.ravel())
-    attach_surface_follow(obj, source)
-    if any(obstacles):
-        actual = _clear_crown(obj, _evaluated(obj), result, 0, center, rotation, layout.radius, obstacles)
+    if surface:
+        for key in ("edge_a", "edge_b", "face_c", "edge_t", "face_t"):
+            _write(data, key, binding[key][path_id])
+        _write(data, "braid_path", path_id, "CURVE")
+        for key in ("lift", "drift", "ext"):
+            _write(data, key, zeros)
+        axes = attach_surface_follow(obj, source)
+        spine = binding["spine_base"][path_id]
+        shift = project_volume((p - spine) @ rotation.T, *axes, maximum=max(.15, 4. * width))
+        for i, key in enumerate(("lift", "drift", "ext")):
+            _write(data, key, shift[..., i])
+        data.update_tag()
+        actual = _evaluated(obj)
+        # Reject collapsed frames instead of silently flattening whole plies.
+        if np.linalg.norm(actual - result["positions"], axis=2).max() > .0005:
+            raise ValueError("Cannot reconstruct braid within 0.5 mm. Move the guide closer to continuous cards.")
+        obj["c2s_braid_bind"] = "SURFACE"
+        root = spine[:, 0] @ rotation.T + center
+        obj["c2s_braid_max_root_offset"] = float(np.linalg.norm(actual[:, 0] - root, axis=1).max())
+    else:
+        for key, index in zip(("edge_a", "edge_b", "face_c"), ids):
+            _write(data, key, np.full((n, steps), index, np.int32))
+        for key in ("edge_t", "face_t"):
+            _write(data, key, zeros)
+        data.attributes.new("is_crown", "BOOLEAN", "CURVE").data.foreach_set("value", np.ones(n,bool))
+        data.attributes.new("crown_coord", "FLOAT_VECTOR", "POINT").data.foreach_set("vector", local.ravel())
+        attach_surface_follow(obj, source)
+        if any(obstacles):
+            actual = _clear_crown(obj, _evaluated(obj), result, 0, center, rotation, layout.radius, obstacles)
+    if surface or any(obstacles):
         data.attributes["position"].data.foreach_set("vector", actual.ravel())
         data.update_tag()
     audit_live(obj)
