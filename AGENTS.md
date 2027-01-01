@@ -41,10 +41,10 @@ This document defines the mandatory engineering rules, architecture boundaries, 
 | --- | --- |
 | `card2strand/core/` | **Strictly `bpy`-free** pure-NumPy algorithms (optional `mathutils` acceleration only with pure-NumPy fallback). Must run under standalone Python + NumPy. |
 | `card2strand/core/geometry.py` | Public façade re-exporting `CardMesh` and all spatial/island symbols from `spatial.py` (BVH/KDTree/normals) and `islands.py` (connected components, seam clustering, `classify_hair_islands`). Keep `__all__` intact. |
-| `card2strand/core/generator.py`, `regions.py`, `isoline.py`, `crown.py`, `braid.py`, `guides.py`, `silhouette.py`, `strand_volume.py`, `fringe_layers.py`, `pigment.py`, `color_sampling.py` | Core geometry, tracing, bundling, crown/braid synthesis, and pigment calibration. |
-| `card2strand/blender_ops/` | Blender-side extraction, GN graph construction, live binding, clearance, materials, and Alembic I/O. Always restore temporary scene/modifier/frame state in `try ... finally`. |
+| `card2strand/core/generator.py` + `card_guide.py`, `regions.py` + `region_layout.py`, `crown.py` + `crown_splice.py`, `isoline.py`, `braid.py`, `guides.py`, `silhouette.py`, `strand_volume.py`, `fringe_layers.py`, `pigment.py`, `color_sampling.py` | Core geometry, card guides, layout/tracing, bundling, crown/splice/braid synthesis, and pigment calibration. Keep re-exports intact in `generator.py`, `regions.py`, and `crown.py`. |
+| `card2strand/blender_ops/` | Blender-side extraction, GN graph construction, live binding, clearance (`clearance.py` + `clearance_drape.py`), materials, and Alembic I/O. Always restore temporary scene/modifier/frame state in `try ... finally`. |
 | `card2strand/blender_ops/surface_follow.py` + `surface_collision_gn.py` | Native Geometry Nodes `Surface Follow` and stateless raycast live collision pass. Re-export `set_live_collision_enabled` and `_live_collision` from `surface_follow.py`. |
-| `card2strand/blender_ops/live_groom.py` + `live_audit.py` + `live_braid.py` | Live groom orchestration, bind audit/volume pre-screen, and braid object creation. **Important**: `live_groom.py` must keep re-exporting `_read`, `_evaluated`, `_prescreen_volume`, `_polish_volume`, `audit_live`, `check_source`, and `comb_dome`, and route `_bind` / `audit_live` through `live_groom` globals so `unittest.mock.patch.object(live_groom, ...)` tests continue to intercept calls. |
+| `card2strand/blender_ops/live_groom.py` + `live_audit.py` + `live_braid.py` + `live_crown.py` | Live groom orchestration, bind audit/volume pre-screen, braid object creation, and crown clearance. **Important**: `live_groom.py` must keep re-exporting `_read`, `_evaluated`, `_prescreen_volume`, `_polish_volume`, `audit_live`, `check_source`, `_clear_crown`, and `comb_dome`, and route `_bind` / `audit_live` through `live_groom` globals so `unittest.mock.patch.object(live_groom, ...)` tests continue to intercept calls. |
 | `card2strand/operators.py` + `operator_utils.py` | Blender `Operator` classes (`CLASSES`) and shared extraction/material/audit helpers. |
 | `card2strand/properties.py`, `ui.py`, `translations.py` | Scene RNA properties, Sidebar UI (`View3D > Sidebar > Card2Strand`), and English / `zh_HANS` translations. Keep translation keys deduplicated and `{...}` placeholders intact. |
 | `scripts/` | `build_extension.py` (dual-layout deterministic packager), `ci_verify.py` (unified QA/CI runner), `build_demo.py` (procedural demo generator). |
@@ -59,7 +59,7 @@ This document defines the mandatory engineering rules, architecture boundaries, 
 ## 4. Coding, Typing & Performance Standards
 
 - **Formatting & Linting**: Conform strictly to `pyproject.toml` (`target-version = "py310"`, `line-length = 110`, LF `\n` line endings, sorted imports). Run `ruff` and `mypy` before finishing any code edit.
-- **Type Annotations**: Include `from __future__ import annotations` and complete Python 3.10+ parameter/return type hints on all functions in `card2strand/core/` (`disallow_untyped_defs = true` enforced in `pyproject.toml`) and new/modified functions across `card2strand/blender_ops/` and `scripts/`. Keep `mypy card2strand scripts` at **0 errors**.
+- **Type Annotations**: Include `from __future__ import annotations` and complete Python 3.10+ parameter/return type hints on **100% of functions and methods** across `card2strand/` and `scripts/` (`disallow_untyped_defs = true` is enforced globally in `pyproject.toml`). Keep `mypy card2strand scripts` at **0 errors**.
 - **Performance & Honest Comments**:
   - Vectorize hot array paths in pure NumPy (avoid per-vertex or per-face Python loops on dense meshes).
   - Never label a hybrid or Python loop as "fully vectorized"; accurately describe C++ `mathutils` fast paths, vectorized NumPy paths, and bounded-memory chunk fallbacks.
@@ -80,13 +80,13 @@ This enforces:
 1. Manifest/version sync (`blender_manifest.toml` == `pyproject.toml`) and absence of legacy `bl_info` in `card2strand/__init__.py`
 2. Full `py_compile` syntax check
 3. `ruff check card2strand scripts tests` (**0 errors**)
-4. `mypy card2strand scripts` (**0 errors**, full package + `disallow_untyped_defs` in `card2strand/core/`)
-5. All `tests/test_core_*.py` suites under `coverage` (**≥ 88% total** and **≥ 85% per-module** core branch/statement coverage)
+4. `mypy card2strand scripts` (**0 errors**, global `disallow_untyped_defs = true` across all package & script modules)
+5. All `tests/test_core_*.py` suites under `coverage` (CI gate defaults: `--min-coverage 88` total and `--min-module-coverage 85` per module)
 6. Deterministic `-ext.zip` and `-legacy.zip` build, layout, and `SHA256SUMS.txt` verification
 
 ### Full Blender Integration & Store Validation (Required when touching `blender_ops/`, `operators*`, `properties.py`, `ui.py`, `translations.py`, `blender_manifest.toml`, or core geometry affecting Blender output)
 ```sh
-python -B scripts/ci_verify.py --blender "<path-to-blender>" --expected-version 2.7.0 --strict-qa
+python -B scripts/ci_verify.py --blender "<path-to-blender>" --expected-version 2.7.0 --strict-qa --blender-coverage
 ```
 This additionally validates:
 - `blender --command extension validate` on the extension archive
@@ -94,7 +94,7 @@ This additionally validates:
 - Isolated `extension install-file` (never mutating the user's Blender profile)
 - Installed operator smoke + Alembic round-trip verification
 - Native Geometry Nodes playback after reopening with add-on disabled (`--disable-autoexec`)
-- All 8 `tests/test_blender_*.py` suites
+- All 8 `tests/test_blender_*.py` suites plus Blender-side executed-line coverage reporting (`--blender-coverage`)
 
 ### Multi-Version Compatibility
 - `blender_version_min = "4.2.0"` is empirically verified on CI across **Blender 4.2 LTS**, **4.5 LTS**, and **5.3+**. Do not introduce Blender 5.x-only API calls without a clean 4.2+ compatibility path.

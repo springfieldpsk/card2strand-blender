@@ -2,7 +2,7 @@
 
 English | [简体中文](VERIFICATION.zh-CN.md)
 
-The release evaluation covers **116 NumPy unit & property-based tests** (`93%+` core branch coverage with a `≥85%` per-module floor), **8 headless Blender integration suites**, **8 procedural hairstyle families**, and **5 external character benchmarks across 4 pipelines**. Automated CI empirically verifies **Blender 4.2.23 LTS**, **4.5.18 LTS**, and **5.3.1** on Linux; Windows Cycles OptiX renders used Blender 5.3.1. These results describe the tested builds and scenes.
+The release evaluation covers **116 NumPy unit & property-based tests** (CI gates: `≥88%` total and `≥85%` per-module core coverage; measured: `93.6%` total, lowest module `87.3%`), **8 headless Blender integration suites** (measured: `82.5%` Blender-side executed-line coverage via `--blender-coverage`), **8 procedural hairstyle families**, and **5 external character benchmarks across 4 pipelines**. Automated CI runs a 3-version `strategy.matrix` across **Blender 4.2.23 LTS**, **4.5.18 LTS**, and **5.3.1** on Linux; Windows Cycles OptiX renders used Blender 5.3.1. These results describe the tested builds and scenes.
 
 **All public CI tests use self-contained procedural meshes.** Copyrighted third-party character assets are external, are not distributed in this repository and are never required to run CI. The character results below are release observations. The procedural suite is the reproducible way to exercise the corresponding behaviors.
 
@@ -12,7 +12,7 @@ From the repository root, use a standalone Python environment with NumPy. Substi
 
 ```sh
 python -B scripts/ci_verify.py --core-only --strict-qa
-python -B scripts/ci_verify.py --blender /path/to/blender --strict-qa
+python -B scripts/ci_verify.py --blender /path/to/blender --strict-qa --blender-coverage
 ```
 
 The first command checks version alignment (`blender_manifest.toml` and `pyproject.toml`), Python syntax, `ruff` linting, full-package `mypy` typing, all 116 core tests with aggregate and per-module coverage gates, and deterministic package layouts/checksums. The full run adds Blender's `extension validate`, official `extension build`, an isolated extension installation, an operator and Alembic smoke test, a clean-profile reload, and the discovered `test_blender_*.py` suites. The smoke test compares the evaluated float32 position buffers on frames 1, 2 and 3 before and after reopening without the add-on.

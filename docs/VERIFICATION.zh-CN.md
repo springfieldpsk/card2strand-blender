@@ -2,7 +2,7 @@
 
 [English](VERIFICATION.md) | 简体中文
 
-本版评估涵盖 **116 项 NumPy 单元与属性化测试**（核心分支覆盖率 `93%+`，单模块下限 `≥85%`）、**8 套无头 Blender 集成测试**、**8 类程序化发型家族**以及**跨 4 条管线的 5 个外部角色基准**。云端 CI 已实测通过 **Blender 4.2.23 LTS**、**4.5.18 LTS** 与 **5.3.1**；Windows Cycles OptiX 渲染对比使用 Blender 5.3.1。以下数据描述的是已实测的构建与场景。
+本版评估涵盖 **116 项 NumPy 单元与属性化测试**（CI 门禁：核心总覆盖率 `≥88%`、单模块下限 `≥85%`；实测总覆盖率 `93.6%`，最低模块 `87.3%`）、**8 套无头 Blender 集成测试**（`--blender-coverage` 实测 Blender 侧行覆盖率 `82.5%`）、**8 类程序化发型家族**以及**跨 4 条管线的 5 个外部角色基准**。云端 CI 通过三版本 `strategy.matrix` 自动验证 **Blender 4.2.23 LTS**、**4.5.18 LTS** 与 **5.3.1**；Windows Cycles OptiX 渲染对比使用 Blender 5.3.1。以下数据描述的是已实测的构建与场景。
 
 **所有公开 CI 测试均使用自包含的程序化网格。** 受版权保护的第三方角色资产为外部文件，不随本仓库分发，运行 CI 也从不依赖它们。下文外部角色结果仅为发版实测观察；程序化测试套件才是可复现对应行为的公开手段。
 
@@ -12,7 +12,7 @@
 
 ```sh
 python -B scripts/ci_verify.py --core-only --strict-qa
-python -B scripts/ci_verify.py --blender /path/to/blender --strict-qa
+python -B scripts/ci_verify.py --blender /path/to/blender --strict-qa --blender-coverage
 ```
 
 第一条命令检查版本一致性（`blender_manifest.toml` 与 `pyproject.toml`）、Python 语法、`ruff` 静态检查、全仓 `mypy` 类型检查、全部 116 项核心测试（含总体与单模块覆盖率门禁）及确定性打包布局和校验和。完整运行还会增加 Blender 官方 `extension validate` 与 `extension build` 校验、隔离环境扩展安装、算子与 Alembic 冒烟测试、干净配置文件重载，以及自动发现的 `test_blender_*.py` 套件。冒烟测试会在停用插件重新打开前后，对比第 1、2、3 帧上求值后的 float32 位置缓冲区。

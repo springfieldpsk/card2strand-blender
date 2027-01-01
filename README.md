@@ -103,9 +103,9 @@ reference character renders used **Blender 5.3.1 / Cycles on Windows**.
 | Check | Observed result |
 | --- | --- |
 | Production coverage | 4 pipelines · 5 real characters |
-| Automated regressions | 116 core unit tests (`93%+` branch coverage, `≥85%` per-module floor) · 8 Blender integration suites |
-| Static QA & typing | `ruff` 0 errors · full-package `mypy` 0 errors (`disallow_untyped_defs` in `core/`) |
-| Multi-version CI | Verified on Blender 4.2.23 LTS · 4.5.18 LTS · 5.3.1 |
+| Automated regressions | 116 core tests (CI gate `≥88%` total / `≥85%` per-module; measured `93.6%` total, lowest `87.3%`) · 8 Blender suites (measured `82.5%` Blender-side line coverage via `--blender-coverage`) |
+| Static QA & typing | `ruff` 0 errors · full-package `mypy` 0 errors (`disallow_untyped_defs = true`, 100% typed across 41 files) |
+| Multi-version CI | 3-version `strategy.matrix` in `ci.yml`: Blender 4.2.23 LTS · 4.5.18 LTS · 5.3.1 |
 | Generation time | 5k × 28 synthetic preview in ~0.34–0.39 s · 50k × 28 production rigs in ~7–9 s |
 | Live binding | ≤ 0.0002 mm root error in the tested poses |
 | Animated Alembic | 0.0 m sampled point error · curve and point counts matched · radius present |
@@ -121,10 +121,11 @@ character tests, methodology and limits.
 card2strand/
 ├── core/           Geometry, tracing, grooming and color math
 └── blender_ops/    Mesh extraction, Geometry Nodes, materials and export
+assets/             Brand icon and palette assets (not bundled into add-on ZIPs)
 scripts/            Packaging, demo builder and local CI runner
 tests/              Core unit tests and headless Blender suites
 docs/               Artist and developer guides, benchmarks and roadmap
-.github/workflows/  CI and tagged releases
+.github/workflows/  3-version Blender matrix CI and tagged releases
 ```
 
 ## Build, local smoke tests & cloud CI

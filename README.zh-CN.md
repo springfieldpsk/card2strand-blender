@@ -97,9 +97,9 @@ blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P scripts/
 | 验证项目 | 实测结果 |
 | --- | --- |
 | 实际角色覆盖 | 4 条制作管线 · 5 个实际角色 |
-| 自动化回归 | 116 项核心单元测试（核心分支覆盖率 `93%+`，单模块下限 `≥85%`） · 8 套 Blender 集成测试 |
-| 静态质检与类型检查 | `ruff` 0 报错 · 全仓 `mypy` 0 报错（`core/` 开启 `disallow_untyped_defs`） |
-| 多版本兼容 CI | 已实证 Blender 4.2.23 LTS · 4.5.18 LTS · 5.3.1 全绿通过 |
+| 自动化回归 | 116 项核心测试（CI 门禁总体 `≥88%` / 单模块 `≥85%`；实测总体 `93.6%`，最低模块 `87.3%`） · 8 套 Blender 套件（`--blender-coverage` 实测 Blender 侧行覆盖率 `82.5%`） |
+| 静态质检与类型检查 | `ruff` 0 报错 · 全仓 41 文件 `mypy` 0 报错（全局开启 `disallow_untyped_defs = true`，100% 完整签名） |
+| 多版本兼容 CI | `ci.yml` 三版本 `strategy.matrix` 自动验证：Blender 4.2.23 LTS · 4.5.18 LTS · 5.3.1 |
 | 生成耗时 | 程序化预览 5,000 × 28 约 0.34–0.39 秒 · 实际角色 50,000 × 28 约 7–9 秒 |
 | 动态绑定 | 测试姿态下发根误差 ≤ 0.0002 mm |
 | Alembic 动画 | 抽样控制点坐标误差 0.0 m · 曲线数和控制点数一致 · 半径属性保留 |
@@ -114,10 +114,11 @@ blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P scripts/
 card2strand/
 ├── core/           几何计算、发流追踪、梳理与颜色处理
 └── blender_ops/    网格提取、几何节点、材质与导出
+assets/             品牌图标与色卡资产（不打入运行期插件包）
 scripts/            打包、示例构建与本地 CI 脚本
 tests/              核心单元测试与 Blender 后台集成测试
 docs/               使用指南、开发文档、性能基准与路线图
-.github/workflows/  持续集成与标签发布工作流
+.github/workflows/  三版本 Blender 矩阵 CI 与标签发布工作流
 ```
 
 ## 构建、本地冒烟测试与云端 CI
