@@ -1,0 +1,91 @@
+name: Bug report
+description: Report a reproducible problem with generation, playback, shading or export.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For security issues, follow the [security policy](https://github.com/springfieldpsk/card2strand-blender/security/policy).
+        Remove private paths and asset names from public reports.
+  - type: input
+    id: blender
+    attributes:
+      label: Blender version
+      placeholder: "5.3.1, including build hash if available"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and version
+      placeholder: "Windows 11, macOS 15 or Ubuntu 24.04"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Card2Strand version and installation method
+      placeholder: "2.7.0 extension or legacy add-on"
+    validations:
+      required: true
+  - type: dropdown
+    id: pipeline
+    attributes:
+      label: Pipeline
+      options:
+        - Next Gen
+        - Classic
+    validations:
+      required: true
+  - type: dropdown
+    id: format
+    attributes:
+      label: Original hair card asset format
+      options:
+        - Blender (.blend)
+        - PMX / MMD
+        - VRM
+        - FBX
+        - glTF / GLB
+        - Other or procedural
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the source setup, bind frame, settings, seed and first affected frame.
+      placeholder: |
+        1. Start with factory settings and create…
+        2. Select…
+        3. Run…
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected and actual results
+      description: Describe what changed. Include the render device for shading or performance issues.
+    validations:
+      required: true
+  - type: textarea
+    id: status
+    attributes:
+      label: Last Status and errors
+      description: Copy each readout before running the next check. Use N/A for unavailable checks.
+      placeholder: |
+        Analyze Hair Cards
+        Check Live Binding
+        Check Intersections
+        Error or traceback
+      render: text
+    validations:
+      required: true
+  - type: checkboxes
+    id: sample
+    attributes:
+      label: Optional minimal .blend attachment
+      description: Attach a small procedural reproduction in the steps field, zipped if needed.
+      options:
+        - label: I attached a minimal .blend that reproduces the issue.
+        - label: I removed private data and have permission to redistribute everything in the attachment.

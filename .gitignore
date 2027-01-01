@@ -1,13 +1,25 @@
+# Python and test tools
 __pycache__/
 *.py[cod]
 *$py.class
 .pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.log
+
+# Build and release output
+*.egg-info/
 dist/
 build/
 *.zip
+
+# Blender backups, caches and generated data
 *.blend1
 *.abc
 *.npz
+
+# Editors and operating systems
 .vscode/
 .idea/
 .DS_Store

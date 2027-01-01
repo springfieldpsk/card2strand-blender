@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: User guide
+    url: https://github.com/springfieldpsk/card2strand-blender/blob/main/docs/USER_GUIDE.md
+    about: Find installation instructions, workflow steps and troubleshooting advice.
+  - name: Discussions
+    url: https://github.com/springfieldpsk/card2strand-blender/discussions
+    about: Ask workflow questions and share techniques with other artists.

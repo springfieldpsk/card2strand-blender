@@ -1,159 +1,175 @@
-# Card2Strand Hair Generator 2.6
+# Card2Strand Hair Generator
 
-把带 UV 的头发面片生成为 Blender 原生毛发曲线（`CURVES`），发片弯曲时整束发丝随之运动。默认使用 **Next Gen**，也保留 1.x 的 **Classic** 静态生成器。插件只用 Blender 自带的 Python、NumPy 和 mathutils，不需要联网、外部角色工程或独立解算器。
+*Convert game and anime hair-card meshes into live, volumetric Blender `CURVES` with zero third-party dependencies and zero runtime Python handlers.*
 
-## 2.6 肩部贴合避让、纯 GN 逐帧碰撞、随动编发与多帧审计
+English | [简体中文](README.zh-CN.md)
 
-在 **Next Gen** 的静息帧设置以下选项，再点击「生成并绑定」。播放时只使用原生几何节点，禁用自动脚本或停用插件后仍可随动。
+[![CI](https://github.com/springfieldpsk/card2strand-blender/actions/workflows/ci.yml/badge.svg)](https://github.com/springfieldpsk/card2strand-blender/actions/workflows/ci.yml)
+[![Latest Release](https://img.shields.io/github/v/release/springfieldpsk/card2strand-blender)](https://github.com/springfieldpsk/card2strand-blender/releases/latest)
+![Blender](https://img.shields.io/badge/Blender-4.2%2B%20%7C%205.3%20Verified-E87D0D)
+[![License](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
+![Dependencies](https://img.shields.io/badge/Dependencies-None%20(Stdlib%20%2B%20NumPy)-brightgreen)
 
-- **肩部曲面贴合**　指定「身体及衣物集合」后，默认以 0.75 的强度按表面法线抬起发束，减少前翘。设为 0 可恢复原来的绑定避让。
-- **纯 GN 逐帧碰撞**　选择头部或衣物碰撞体后默认启用。主发在绑定避让后逐帧修正，锁定发根。建议指定随头部运动的「头部中心参照」。关闭「视口启用逐帧碰撞」可仅在渲染和 Alembic 导出时计算。发冠与独立编发不参与逐帧推离。
-- **编发绑定方式**　发带默认使用「颅顶刚性跟随」。垂辫可选「发片形变随动」，让开放引导线沿连续发片延伸，三股共用随发片弯曲的中心线。路径跨越断层或远离发片时，请先调整引导线。
-- **多帧范围审计**　开启后，绑定和穿插检查在场景范围内均匀抽样（默认 5 帧，可选 2–64 帧），结束后恢复当前帧和子帧。绑定报告最大误差所在帧和全程最短段长。穿插报告按网格列出相交发丝总数最多的一帧。审计采用视口结果，抽样帧之间仍需复查。
+**[Download v2.7.0](https://github.com/springfieldpsk/card2strand-blender/releases/tag/v2.7.0)**
+· [User guide](docs/USER_GUIDE.md)
+· [Benchmarks](docs/VERIFICATION.md)
+· [What's new](CHANGELOG.md#270)
 
-## 2.5 发冠分区采色、半径避让、多材质与尺度通用性
+Keep the rig you already have. **Next Gen** traces the flow of each card,
+builds volume around the traced paths and binds the strands to the original mesh.
+Animate the cards as usual, then render the curves in Cycles or export an animated Alembic cache.
 
-在 **Next Gen** 中回到静息帧重新生成。只调整窗光时，点击「创建或更新毛发材质」即可。
+## Why Card2Strand?
 
-- **多材质与发冠分区采色**　按发片材质槽读取漫反射贴图，手动指定的贴图覆盖所有槽。发冠从邻近主发根部取色，自动编发优先使用发带贴图，手绘编发参考路径附近的主发。分区采色默认 0.85，调至 0 使用全局中位色。
-- **发缝与编发**　「发缝明暗层次」默认 0.65，加深分缝并让前缘过渡丝贴合主发。「编发末端收口」默认 0.75，错开发丝端点并向内收细。
-- **半径避让**　指定碰撞体后，发冠和编发在绑定时复查中心线、控制点和段中点。按发丝半径加 0.15 mm 余量尝试小幅平移。深度穿插或大幅动作仍需复查。
-- **尺度与镜像**　完整发型的发束体积和刘海分层随头部半径调整。负缩放镜像发片会自动修正三角面绕序。
-- **窗光主灯参照**　太阳灯、面光灯和聚光灯采用灯光的局部 +Z 方向，其他物体采用从头部中心指向参照物的方向。清空参照并更新材质可恢复默认窗光。
+- **Live native Geometry Nodes binding.** Strands follow armatures, shape keys
+  and topology-preserving caches. Measured root error was **≤ 0.0002 mm** (sub-micron).
+  Saved grooms play with the add-on disabled and `--disable-autoexec`.
+- **Hair cards from different pipelines.** Geometry and UVs drive detection,
+  with no character-specific rules. Supported inputs include double-sided solid cards,
+  rotated UV atlases, multiple material slots and mirrored or scaled rigs.
+  Tested styles include high, low and twin ponytails, layered half-up curtains,
+  segmented waist-length braids, short spikes and ahoge, tight spiral curls,
+  headband braids, twin side braids and styles without bangs.
+- **Bind-pose draping and live collision.** Strands follow 3D shoulder normals.
+  A second pass targets residual ear contacts and lifts crown points around the skull.
+  Optional pure Geometry Nodes collision runs per frame on the main hair.
+  Toggle it in the viewport and audit binding and intersections across frames.
+- **Cycles silk shading and automatic pigment calibration.** A Chiang Principled
+  Hair BSDF combines two specular lobes with a camera-only Kajiya–Kay window highlight.
+  Per-material diffuse sampling preserves color variation, with safeguards for
+  very dark and saturated pigments.
+- **Vectorized generation and Alembic verification.** NumPy batches extraction,
+  classification and collision screening. Generation took **~0.34–0.39 s** for a
+  synthetic 5k preview and **~7–9 s** for 50k × 28 on production rigs.
+  Automatic reimport measured **0.0 m** point error on the tested animated cache.
+- **Classic static fallback.** The v1.x generator scatters strands through
+  elliptical cross-sections and can snap roots to a scalp, even on cards without UVs.
 
-## 2.4 发冠前缘、耳上发际线、马尾和编发
+## Quick start in 3 steps
 
-在 **Next Gen → 发冠、后发与编发** 面板中调节，回静息帧重新生成。新增参数均为 0 到 1 的无量纲强度，依据原片的局部形状与头部半径生效。先用预览密度找方向，再用最终密度复核。
+1. **Install one package.** Download `card2strand-2.7.0-ext.zip` from
+   [Releases](https://github.com/springfieldpsk/card2strand-blender/releases).
+   In **Edit → Preferences → Get Extensions → Install from Disk**, select the ZIP
+   and enable Card2Strand. For a legacy add-on install, use
+   `card2strand-2.7.0-legacy.zip` under **Preferences → Add-ons**.
+2. **Select the cards.** In Object Mode at the rest pose, select a mesh containing
+   only hair cards. Use +Z up, −Y forward and 1 Blender unit per meter.
+   Start with open strips and a UV map, or provide a float attribute as described below.
+   Open **3D Viewport → N-Panel → Card2Strand** and keep **Next Gen** selected.
+   For a full head, an Empty at the skull center makes a useful **Head Center Ref**.
+3. **Generate a preview.** Click **Analyze Hair Cards → Preview 5k → Generate & Bind**.
+   Scrub the timeline. For the final render, return to the rest pose, click
+   **Final 50k**, then **Generate & Bind** again. Both presets set 28 points
+   per strand and leave existing curves untouched until you regenerate.
 
-| 参数 | 默认值 | 调整建议 |
-| --- | --- | --- |
-| 前缘柔化 | 0.95 | 从主发前段的角度和高度测量刘海上沿。发冠局部抬升并错开发根，过渡丝逐渐转向，用曲率抑制短弯丝。发冠盖过高起的刘海时调低。过渡丝仍由「发冠衔接」控制数量。 |
-| 耳上发际线 | 0.90 | 从跨顶发片拟合斜向发际线，普通发冠则留出耳廓凹口。没有依赖命名的耳骨或遮罩。若头饰边缘露出过多可调低。即使关闭编发，也能保留原片的发际走势。 |
-| 马尾蓬松度 | 0.62 | 在识别到的扎点以下，沿各截面的法向平面恢复体积。「马尾收拢」控制向束心填充的程度，蓬松度控制外层卷束的展开。 |
-| 发梢顺势卷曲 | 0.28 | 从末段实际弯曲平面推断卷向，保留直梢和较强的原有回卷。增大时末端的弯曲和长短错落同时加强。 |
-| 编发自然变化 | 0.80 | 三股共享缓变节距，不改变总周期数。调整局部粗细、滚转和外缘散丝，固定种子可重现，改变种子可换一种细节。 |
+### Try the animated demo
 
-极端高耸刘海、紧贴饰品和大角度姿势需从侧面、顶部复查。
+From the repository root, run the builder in a separate Blender process.
+It resets the scene and writes a self-contained demo and a still to `dist/`.
 
-上述五项设为 0，可沿用 2.3 的处理。
+```sh
+blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P scripts/build_demo.py
+```
 
-## 2.3 发冠、后发与编发
+Open `card2strand-demo.blend` and play frames 1–49. Shape keys on nine cards
+drive 5,000 strands. Press **F12** for the Cycles render, or open
+`card2strand-preview.png`. The demo includes its texture and runs offline.
 
-在 **Next Gen → 发冠、后发与编发** 面板调整，回静息帧点击「生成并绑定」。头部中心参照的局部 +Z 向上、−Y 向前。算法基于几何和归一化尺度，使用估计半径或手动指定的头部半径。
+### Check the result
 
-- **发冠衔接**　从上部主发的初始切线反推贴合颅顶的弧线，再沿原束的起始段收细。过渡丝从原发冠配额里分配，发根采色和发冠颜色渐变。使用碰撞体时，优先尝试沿表面法向微调与头饰相交的补发。完整头部且启用发冠时生效。
-- **马尾收拢**　从较密的发根簇和向头外伸展的长路径识别扎点。对各组独立估计中轴，按不同强度将内层向轴心收拢，保留松散的外层卷梢。数值过大会缩小外轮廓。未检测到扎点的后发不收拢。
-- **后发补缝**　沿高度统计散发的横向密度，将邻近发丝引向稀疏区，随高度平滑偏移并锁定发根。保留主发数量和原始三角面绑定。造型需要保留刻意分束时可降低强度。
-- **独立编发**　「自动识别跨顶发带」查找从一侧鬓角跨过颅顶延伸到另一侧的窄拱形发片。检测不到时不加编发。发带和发箍可能混淆，可关闭自动识别，或使用「曲线物体」指定自己的开放 Poly / Bézier 路径。每条样条生成一条三股辫，路径提供中心线，宽度和周期以头部半径为单位。周期过短时会自动放宽以避免打结，最多 16 个完整周期。发带外移只影响自动路径。
-- **编辑和导出**　编发为主发下单独的原生 CURVES 子物体，名称以「• Braid」结尾，使用独立材质，支持单独隐藏。更新主发材质时也会更新编发。导出 Alembic 时分别选择主发与编发，写入不同文件。默认每条辫子 2,700 根发丝，检查穿插时第四列显示编发命中数量。更改路径需重新生成。替换主发时也会替换其生成的编发，手工编辑前请先复制并解除父级。
-- **绑定范围**　发冠、过渡丝和刚性编发跟随上部的三个支点。垂落长辫可按 2.6 的说明绑定到发片。
+- **Flow looks wrong?** Override **Across Strand** with U or V, or use
+  **Reverse Roots / Tips**. Without UVs, supply a per-vertex **Float Attribute**
+  that varies across each card and stays constant along the strand.
+- **Check motion.** Keep the source mesh as the driver. Use **Hide Source Hair**
+  to view just the curves. Run **Check Live Binding**. With colliders assigned,
+  also run **Check Intersections**. Inspect fast motion between sampled frames.
+- **Adjust the look.** Leave **Texture Image** empty to sample each material slot.
+  Use **Build / Update Hair Material** for shading edits. Regenerate after
+  changing the source texture, UVs, guides or strand geometry.
+- **Export.** In **Alembic Export**, choose a frame range and an `.abc` file.
+  **Verify Round-Trip** checks the first, middle and last frames.
+  In v2.7.0, export the main hair and separate braid to different files.
 
-先恢复 2.3 设置，关闭独立编发并把发冠衔接、马尾收拢、后发补缝设为 0 可沿用 2.2 的处理。
+> **Keep topology stable.** Binding uses evaluated vertex indices. Match viewport
+> and render subdivision levels. After replacing the mesh, reordering vertices
+> or faces, or changing subdivision, bind again at the rest pose.
 
-## 2.2 引导线、碰撞避让与发色校准
+## Verification snapshot
 
-在物体模式的 **Next Gen → 引导线与绑定避让** 面板操作。以静息帧为准，头部中心参照的局部 +Z 向上，−Y 向前。源发片、碰撞体和引导曲线可以使用各自的物体变换。
+The Extension manifest sets **Blender 4.2+** as the minimum. Verification used
+**Blender 5.3.1 / Cycles on Windows**. Earlier versions have not been tested individually.
 
-1. **引导线**　默认以发束的平均路径梳理主发。混合方向后逐段恢复原长，发根固定。手调时先生成一次，再点击「创建可编辑引导线」。插件会提取最多 48 条代表性的开放折线，选中曲线并切到手动引导。进入编辑模式移动控制点，回物体模式重新生成。也可指定自己的 Curve 物体，支持多条从根到梢的开放 Poly 或 Bézier 样条。半径控制发根与起始段的匹配范围，强度控制转向幅度。超出范围的束保留原发流。
-2. **绑定避让**　「头部碰撞体」选择面部网格，「身体及衣物集合」选择只包含身体、领口和衣物的集合，均可留空。不要把源发片放入集合。面部会筛掉根段相交的追踪路径，完整头部还会过滤埋入头内的短片。衣物按头部坐标系前后两个方向采样最外层，可用未封口网格。高度上限默认 −0.56 倍头部半径，避免把头饰当作衣领。大幅突出时尝试向侧面绕行，控制伸长后复查段内间隙。默认目标间隙为 2.5 mm，发根、反折和位移上限优先。发冠和编发另按发丝半径避让。
-3. **发色校准**　「颜色与材质」内调节自动校准强度、发色曝光和饱和度，点击「创建或更新毛发材质」。自动校准根据原始线性颜色估算主色、识别异色束、减弱同色分区间的贴图明暗偏差，并调整发根、反射和自阴影。重复更新从原始采色开始，曝光只影响发色。未采色时使用备用颜色。更换源贴图或 UV 后需要重新生成。
-
-引导和避让写入表面局部坐标，播放时跟随原发片。修改引导线或更换碰撞体后需回绑定姿态重新生成。逐帧避让不处理自碰撞，也不保证体积。贴近发带、夹层、肩后、急弯或大幅动作时应单独复查。头部与服饰网格的可见和渲染修改器级别建议匹配。
-
-选择碰撞体后点击 **检查穿插**。面板底部按网格显示三个数字，依次为相交的主发总根数、排除根部前三段后的主发根数、相交的补发根数。按发丝去重，同一根可命中多个网格。检查使用当前帧评估态的中心线折线，忽略离段端点不足 0.0001 mm 的命中。既包含遮挡和头饰连接，也无法涵盖发丝半径擦碰或完全埋在表面内的发丝。
-
-要恢复 2.1 的处理，关闭引导，清空头部碰撞体和身体及衣物集合，将自动发色校准调到 0，发色曝光设为 0、饱和度设为 1。
-
-## 2.1 分区、筛选与补发
-
-在 **Next Gen** 模式下先指定发片，点击「分析发片」。完整发型建议放置空物体作为「头部中心参照」，局部 +Z 向上、−Y 向前。插件读取它的平移和旋转。未指定时会根据发片上部估计位置，按世界坐标定向。夸张发型可在「分区密度与发冠」里手动指定头部半径。
-
-- **智能筛选发片**。在顶部和周围都有足够几何覆盖时，按头部半径判断低位岛、碎片和朝内面，再把包裹颅顶的宽面和后颈底片分开。从后颈出发、朝外且延伸足够长的底层发片可保留最多 24% 的后发配额，用于填补后发间隙。检测不足时保留局部发片处理方式。低位发束或反法线发片被误删时，调低「最高点下限 / 半径」，或关闭智能筛选。内外壳配对、跳过原发帽仍是独立选项。
-- **区域密度分配**。默认后发、刘海、鬓发、挑染预留权重是 63、22、14、1。改变任一权重时，其他可用区域按比例分配剩余根数，主发总数固定。挑染使用纹理归一化 RGB 的稀有色差，色差阈值越高越严格。普通采样也可能命中挑染，预留数量只代表专门投放的部分。某个区域不存在或没有可追踪的开放路径时，其份额自动回分。权重全部为零时提示修改。关闭分区可恢复面积采样。
-- **自动生成发冠**。从上部网格拟合头部包络，沿可偏移的分缝生成向后颈汇聚的补发，发根和末端逐渐收细。调节补发比例、分缝偏移、外扩和顶部飞丝抑制。完整头部默认额外生成主发数量的 21%，即 5 万主发加 10,500 根补发。局部发片不会强制补顶。同一 CURVES 的主发按三角面绑定，补发跟随三个分散的上部支点，适合以刚性运动为主的颅顶。支点若属于不同的自由发束，可能引入相对漂移，需在代表性姿势复查。发冠为曲线，未使用不透明遮挡壳。
-
-在恢复 2.1 设置后，要复现 2.0 的发片处理，可继续关闭智能筛选、区域密度分配和自动发冠，并使用相同的头部中心、UV 和随机种子。旧工程的已生成节点可以直接播放，重新生成前请检查新选项。
-
-## 安装与试用
-
-本版在 Windows 的 **Blender 5.3.1 / Cycles** 实测。扩展清单沿用 4.2 最低版本，旧版 Blender 尚未逐版验证。
-
-1. 在 Blender 的 **编辑 → 偏好设置 → 获取扩展** 右上角菜单中选择 **从磁盘安装**（Install from Disk），选择 `card2strand-2.6.0-ext.zip` 并启用。用旧式插件目录时，改用 `card2strand-2.6.0-legacy.zip`。两种包只需安装一种。
-2. 打开随发行版单独提供的 `card2strand-demo.blend`，播放第 1–49 帧。九张发片通过形态键驱动 5,000 根曲线。按 F12 查看 Cycles 材质。示例已内嵌颜色贴图，可以在禁用自动脚本的环境中播放。
-3. 回到第 1 帧，在 3D 视图按 **N → Card2Strand**。切换到物体模式，调整「每束发丝数」「发束弯曲」「束内散开」，点击 **生成并绑定**。点击 **成品 5 万** 只会改密度和采样数，再点一次 **生成并绑定** 才会更新曲线。
-4. 也可以直接打开 `card2strand-preview.png` 看静帧，或播放 `card2strand-motion.mp4` 看 48 帧渲染。演示文件与预览独立于安装 ZIP，源码用户可以运行下方示例构建命令生成工程与静帧。
-
-## 在自己的发片上使用
-
-| 步骤 | 操作 |
+| Check | Observed result |
 | --- | --- |
-| 准备 | 在静息姿态选中仅包含发片的 Mesh。默认按 1 Blender 单位等于 1 米处理，Z 向上，脸朝 −Y。可把一个空物体放在头骨中心，指定为「头部中心参照」，帮助区分内外壳和前后区域。 |
-| 发流 | 在输入网格中指定「发片网格」，留空会使用当前活动网格。默认逐 UV 岛自动选横向坐标。发流横穿发片时可手动指定固定 U 或固定 V。方向倒置时勾选「交换发根与发梢」。 |
-| 自定义发流 | 选择「浮点属性」，填写网格上逐顶点的 Float 属性名。属性值应沿宽度变化、沿发流大致不变。该模式允许没有 UV，颜色使用备用颜色。 |
-| 识别 | 点击「分析发片」。检查岛数、外壳数和被剔除的内壳。单面网格被误配时可关闭去重。小发束丢失时调低「最短发束」或「最少三角面数」。 |
-| 预览 | 先使用「预览 5 千」和 28 控制点。多材质发片可留空「颜色贴图」，让 Next Gen 按材质槽自动采色。勾选「隐藏源发片」可单独查看发丝，保留网格作为驱动。 |
-| 绑定 | 点击「生成并绑定」。修改器 **Hair • Surface Follow** 的 **Hair Cards** 输入指向原网格。拖动时间轴或修改发片形态键，再点「检查动态绑定」检查当前帧。 |
-| 调整 | 在静息帧调整参数再生成。「替换旧结果」仅允许替换本插件 2.x 标记的同名本地曲线，成功后才移除旧结果。保留手工编辑或 1.x 结果时请改用新名字。只改材质可点击「创建或更新毛发材质」。 |
-| 导出 | 在「导出 Alembic」中指定 .abc 路径和帧范围。勾选回读检查会比较首帧、中间帧和尾帧的曲线数、点数、半径属性及局部点坐标。请保留源 .blend 以便继续调参。 |
+| Production coverage | 4 pipelines · 5 real characters |
+| Automated regressions | 89 core unit tests · 8 Blender 5.3.1 integration suites |
+| Generation time | 5k × 28 synthetic preview in ~0.34–0.39 s · 50k × 28 production rigs in ~7–9 s |
+| Live binding | ≤ 0.0002 mm root error in the tested poses |
+| Animated Alembic | 0.0 m sampled point error · curve and point counts matched · radius present |
 
-### Next Gen 如何生成
+Two separate 50k × 28 cold-start benchmarks took **8.840 s** and **9.755 s**.
+Timings depend on the mesh, colliders and hardware. Public CI uses procedural
+meshes. See [Verification & Benchmarks](docs/VERIFICATION.md) for the external
+character tests, methodology and limits.
 
-- **表面追踪**。按面积采样三角形，沿连通的横向等值线双向追踪。按弧长在每个三角形内部重采样，用原评估网格的三个顶点及两个混合系数记录锚点。支持稀疏四边形、UV 接缝和旋转图集。
-- **空间分束**。按真实三维轨迹分组，平行输运标架控制扫弯、椭圆散射、发梢聚拢、长短错落、飞丝和后发填充。默认每束目标 86 根。「刘海分层」按头部中心附近的发梢位置筛选，拆成底层、凸束和散丝。可调整半宽、前向距离和高度范围。
-- **动态绑定**。从几何节点实测法线、横向和切线方向，把空间偏移投影回 `lift / drift / ext`。前 3 点的体积偏移为零，最终平滑跳过发根。生成后检查评估态并对异常曲线减弱偏移。播放与渲染只使用原生节点，无逐帧 Python 回调。
-- **着色**。逐点线性颜色、Chiang 毛发、细反射瓣、逆光透射和相机可见的 Kajiya-Kay 窗光。将「窗光强度」调至 0 可关闭窗光。静态着色器参数通过更新材质生效，发丝颜色、粗细和分束变动需要重新生成。
+## Repository structure
 
-### 输入与限制
+```text
+card2strand/
+├── core/           Geometry, tracing, grooming and color math
+└── blender_ops/    Mesh extraction, Geometry Nodes, materials and export
+scripts/            Packaging, demo builder and local CI runner
+tests/              Core unit tests and headless Blender suites
+docs/               Artist and developer guides, benchmarks and roadmap
+.github/workflows/  CI and tagged releases
+```
 
-绑定基于**当前评估态的顶点序号**。骨骼、形态键和保持拓扑的缓存可用。请保持细分修改器的视图和渲染级别一致。更换网格、重排点面、改变细分级别以后需要回静息姿态重建。检查绑定会验证拓扑指纹、发根锚点误差、最短段长及大于 90° 的反折。默认检查当前帧，也可开启多帧范围审计。
+## Build, local smoke tests & cloud CI
 
-Next Gen 适用于开放条带。封闭环路、缺少稳定横向坐标的整块发帽，以及自交严重的 UV 需要预处理。动画由源发片驱动，逐帧避让采用射线采样，快速运动、薄边和深度穿插仍可能漏检。需要无 UV 的静态生成、头皮吸附或初始碰撞体推离时使用 Classic。
+Card2Strand runs on Blender's bundled Python, NumPy and mathutils.
+For core tests outside Blender, use a Python environment with NumPy.
+From the repository root, use the first command for core tests and packaging.
+For the full run, use the second with the path to your Blender executable.
 
-## Classic 模式
+```sh
+python scripts/ci_verify.py --core-only
+python scripts/ci_verify.py --blender /path/to/blender
+```
 
-切换到 **Classic / 经典静态** 后，默认生成 18,000 × 16 点。使用主轴或头皮距离提取引导线，通过 Bishop 标架与 Halton 椭圆截面散射生成体积，提供卷曲、子束聚拢、飞丝、头皮吸附和头部碰撞体推离。可将静态结果交给下游修改器再导出。
-
-## 曲线数据
-
-| 属性 | 域 | 用途 |
-| --- | --- | --- |
-| `position`, `radius` | POINT | 控制点与半径。动态模式中的原始坐标为绑定帧快照 |
-| `curve_id`, `card_id`, `is_flyaway` | CURVE | 稳定编号、来源岛和散丝标记 |
-| `hair_uv`, `hair_color` | POINT | 有 UV 时的纹理坐标与有采色时的线性 RGBA |
-| `edge_a`, `edge_b`, `face_c`, `edge_t`, `face_t` | POINT | 动态模式的原网格索引和插值系数 |
-| `lift`, `drift`, `ext` | POINT | 法线、横向和切线偏移 |
-| `braid_path` | CURVE | 随动编发的引导路径编号，同一路径的三股共用锚点 |
-| `groom_delta` | POINT | 主发引导和避让的局部向量，在平滑之后施加 |
-| `hair_albedo` | POINT | 校准用的线性颜色，原始 `hair_color` 保留 |
-| `bundle_id`, `fringe_layer` | CURVE | 二级束编号与刘海层，非刘海为 −1 |
-| `fuzz`, `hair_tone` | POINT | 散丝柔影权重，以及使用备用颜色时的明暗倍率 |
-| `hair_region` | CURVE | 0 后发，1 刘海，2 鬓发，3 挑染预留，4 补发，5 独立编发 |
-| `tail_group`, `crown_bridge` | CURVE | 收拢的马尾和过渡发丝标记，有相应层时写入 |
-| `is_crown`, `crown_coord` | CURVE / POINT | 有发冠时写入补发标记和头顶支点局部坐标。补发的 `card_id`、`bundle_id` 与纹理 UV 为 −1 |
-
-在结果对象的自定义属性中可读出主发数、补发数、五区计数、估计半径与筛除的岛数。Alembic 包含两层评估后的几何。需要分离时，在几何节点里按 `hair_region` 选择曲线。
-
-## 构建与测试
-
-从仓库根目录执行，发行文件位于 `dist/`。将命令中的 `blender` 换成本机可执行文件即可。示例脚本会清空当前场景，只在单独的后台进程运行。
+To build just the Extension and legacy packages in `dist/`, run both commands.
 
 ```sh
 python scripts/build_extension.py
 python scripts/build_extension.py --legacy
-blender -b --factory-startup --command extension validate dist/card2strand-2.6.0-ext.zip
-python -m unittest discover -s tests -p "test_core_*.py"
-blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P tests/test_blender_live.py
-blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P tests/test_blender_guides.py
-blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P tests/test_blender_crown.py
-blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P tests/test_blender_braid.py
-blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P tests/test_blender_integration.py
-blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P tests/test_blender_v25.py
-blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P tests/test_blender_animation.py
-blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P scripts/build_demo.py
 ```
+
+[GitHub Actions CI](https://github.com/springfieldpsk/card2strand-blender/actions/workflows/ci.yml)
+runs the core tests, Blender's official `extension validate`, an isolated
+`extension install-file` smoke test and all 8 Blender integration suites.
+It uploads the cloud-built `-ext.zip` and `-legacy.zip` packages with `SHA256SUMS.txt`.
+Pushing a `vX.Y.Z` tag triggers
+[release.yml](https://github.com/springfieldpsk/card2strand-blender/actions/workflows/release.yml)
+to verify the build and publish a GitHub Release.
+
+## Roadmap · Planned v3.0
+
+[The v3.0 roadmap](docs/ROADMAP.md) focuses on Blender-native workflows.
+**These features are planned and are not part of v2.7.0.** UE5 Groom export is out of scope.
+
+- Organize the UI into sub-panels and save per-object recipes and presets for multiple characters.
+- Visualize binding and collision diagnostics directly in the 3D Viewport.
+- Export main hair and braids together as a pair of Alembic caches, and export native USD hair curves through Blender.
+
+## Documentation & community
+
+- [User Guide](docs/USER_GUIDE.md) — prepare cards, tune the groom and troubleshoot a bind.
+- [Architecture & Curve Data](docs/ARCHITECTURE.md) — inspect the pipeline, node binding and attribute domains.
+- [Verification & Benchmarks](docs/VERIFICATION.md) — reproduce checks and interpret measurements.
+- [Roadmap](docs/ROADMAP.md) — review planned Blender workflows.
+- [Changelog](CHANGELOG.md) — find release details and settings for earlier behavior.
+- [Contributing](CONTRIBUTING.md) — report a bug, propose a change or run tests.
+- [Security](SECURITY.md) — report a vulnerability privately.
 
 ## License
 
-Copyright (c) 2026 prsk
-
-This project is licensed under the GNU General Public License v3.0 or later (GPL-3.0-or-later) — see [LICENSE](LICENSE).
+Copyright (c) 2026 prsk — [GPL-3.0-or-later](LICENSE).

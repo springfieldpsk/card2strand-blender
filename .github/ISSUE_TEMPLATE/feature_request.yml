@@ -1,0 +1,32 @@
+name: Feature request
+description: Suggest an improvement to the Blender hair workflow.
+title: "[Feature] "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem are you solving?
+      description: Describe the hair style, pipeline, current result and any workaround.
+    validations:
+      required: true
+  - type: textarea
+    id: workflow
+    attributes:
+      label: Proposed workflow
+      description: Walk through the artist's actions and the result you expect in Blender.
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: How could we verify the improvement?
+      description: A small procedural example or a measurable success criterion is helpful.
+  - type: checkboxes
+    id: constraints
+    attributes:
+      label: Engineering constraints
+      options:
+        - label: The workflow can use Blender's bundled libraries without external dependencies.
+          required: true
+        - label: Generated hair can play and render with the add-on disabled and no runtime Python frame handlers.
+          required: true
