@@ -1,5 +1,7 @@
 # Verification and benchmarks · v2.7.0
 
+English | [简体中文](VERIFICATION.zh-CN.md)
+
 The release evaluation covers **89 NumPy unit tests**, **8 headless Blender integration suites**, **8 procedural hairstyle families** and **5 external character benchmarks across 4 pipelines**. The reference Blender environment was Windows with Blender 5.3.1. Render comparisons used Cycles with OptiX. The manifest's Blender 4.2 minimum is a compatibility target. These results describe the tested build and scenes.
 
 **All public CI tests use self-contained procedural meshes.** Copyrighted third-party character assets are external, are not distributed in this repository and are never required to run CI. The character results below are release observations. The procedural suite is the reproducible way to exercise the corresponding behaviors.

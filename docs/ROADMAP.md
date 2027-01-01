@@ -1,5 +1,7 @@
 # Card2Strand roadmap
 
+English | [简体中文](ROADMAP.zh-CN.md)
+
 The current release is **v2.7.0**. See the [user guide](USER_GUIDE.md) for available controls and the [verification report](VERIFICATION.md) for tested behavior.
 
 ## Completed milestones

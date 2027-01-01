@@ -1,5 +1,7 @@
 # Card2Strand artist and technical artist guide
 
+English | [简体中文](USER_GUIDE.zh-CN.md)
+
 Card2Strand turns mesh hair cards into Blender hair curves (`CURVES`). Choose **Next Gen** when a rig, shape keys or a stable mesh cache will drive the hair. Choose **[Classic](#classic-static-hair)** for a static groom, especially when the cards lack UVs and a transverse attribute, or when roots must snap to a scalp.
 
 **First preview** — In Object Mode, assign **Hair Cards Mesh**, return to the rest pose and click **Analyze Hair Cards**. Choose **Preview 5k**, then **Generate & Bind**. Scrub the timeline and run **Check Live Binding**. If a lock looks wrong, [check the source and flow](#troubleshooting) before adding density.

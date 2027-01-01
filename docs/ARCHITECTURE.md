@@ -1,5 +1,7 @@
 # Architecture and curve data contract
 
+English | [简体中文](ARCHITECTURE.zh-CN.md)
+
 In v2.7.0, Python builds the groom, checks the evaluated result and writes the Blender data-blocks. During playback, the dependency graph evaluates **Hair • Surface Follow** and Cycles reads the stored attributes. The add-on can be disabled after binding. Rebuilding, auditing and invoking the Card2Strand exporter require the add-on.
 
 ## Data flow

@@ -1,5 +1,7 @@
 # Contributing to Card2Strand
 
+English | [简体中文](CONTRIBUTING.zh-CN.md)
+
 Artists, technical artists and developers are welcome. A small procedural scene that exposes a misplaced root can be as useful as a patch. We work on converting hair cards to native Blender hair, keeping live grooms attached during animation, shading in Cycles and exchanging evaluated curves.
 
 Start with the [artist guide](docs/USER_GUIDE.md) for a workflow question or the [architecture](docs/ARCHITECTURE.md) for data formats. Search [existing issues](https://github.com/springfieldpsk/card2strand-blender/issues) before filing a bug or proposing a change. Follow the [security policy](SECURITY.md) for vulnerabilities.

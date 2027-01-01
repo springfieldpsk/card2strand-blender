@@ -11,9 +11,9 @@
 ![Dependencies](https://img.shields.io/badge/Dependencies-None%20(Stdlib%20%2B%20NumPy)-brightgreen)
 
 **[下载 v2.7.0](https://github.com/springfieldpsk/card2strand-blender/releases/tag/v2.7.0)**
-· [使用指南](docs/USER_GUIDE.md)
-· [性能实测](docs/VERIFICATION.md)
-· [本版更新](CHANGELOG.md#270)
+· [使用指南](docs/USER_GUIDE.zh-CN.md)
+· [性能实测](docs/VERIFICATION.zh-CN.md)
+· [本版更新](CHANGELOG.zh-CN.md#270)
 
 保留角色现有的绑定和动画。默认的 **Next Gen 动态** 模式沿每张发片追踪发流，
 在路径周围生成有厚度的发束，再将发丝绑定到原网格。
@@ -104,7 +104,7 @@ blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P scripts/
 
 另外两组 50,000 × 28 冷启动基准测试分别耗时 **8.840 秒**和 **9.755 秒**。
 耗时受网格、碰撞体和硬件影响。公开 CI 使用程序化生成的网格。
-外部角色测试、测量方法和适用范围见[验证与性能基准](docs/VERIFICATION.md)。
+外部角色测试、测量方法和适用范围见[验证与性能基准](docs/VERIFICATION.zh-CN.md)。
 
 ## 仓库结构
 
@@ -147,7 +147,7 @@ python scripts/build_extension.py --legacy
 
 ## 路线图 · v3.0 规划
 
-[v3.0 路线图](docs/ROADMAP.md)聚焦 Blender 原生工作流。
+[v3.0 路线图](docs/ROADMAP.zh-CN.md)聚焦 Blender 原生工作流。
 **以下功能仍在规划中，未包含在 v2.7.0 中。** 规划不含 UE5 Groom 导出。
 
 - 将界面拆分为子面板，支持按物体保存生成配置和预设，方便在多个角色间切换。
@@ -156,14 +156,14 @@ python scripts/build_extension.py --legacy
 
 ## 文档与社区
 
-- [使用指南](docs/USER_GUIDE.md) — 准备发片、调整发型和排查绑定问题。
-- [架构与曲线数据](docs/ARCHITECTURE.md) — 了解生成流程、节点绑定和属性域。
-- [验证与性能基准](docs/VERIFICATION.md) — 复现测试并解读实测数据。
-- [路线图](docs/ROADMAP.md) — 查看计划中的 Blender 工作流。
-- [更新日志](CHANGELOG.md) — 查阅各版变更和复现旧版效果的设置。
-- [贡献指南](CONTRIBUTING.md) — 报告问题、提出改进或运行测试。
-- [安全政策](SECURITY.md) — 私下报告安全漏洞。
+- [使用指南](docs/USER_GUIDE.zh-CN.md) — 准备发片、调整发型和排查绑定问题。
+- [架构与曲线数据](docs/ARCHITECTURE.zh-CN.md) — 了解生成流程、节点绑定和属性域。
+- [验证与性能基准](docs/VERIFICATION.zh-CN.md) — 复现测试并解读实测数据。
+- [路线图](docs/ROADMAP.zh-CN.md) — 查看计划中的 Blender 工作流。
+- [更新日志](CHANGELOG.zh-CN.md) — 查阅各版变更和复现旧版效果的设置。
+- [贡献指南](CONTRIBUTING.zh-CN.md) — 报告问题、提出改进或运行测试。
+- [安全政策](SECURITY.zh-CN.md) — 私下报告安全漏洞。
 
 ## 许可证
 
-Copyright (c) 2026 prsk — [GPL-3.0-or-later](LICENSE).
+Copyright (c) 2026 prsk — [GPL-3.0-or-later](LICENSE)（英文原文）。
