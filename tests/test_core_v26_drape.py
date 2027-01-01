@@ -60,18 +60,18 @@ class TestDrape(unittest.TestCase):
 
     def test_reversed_lining_and_mixed_winding_on_both_sides(self):
         for sign in (-1, 1):
-            def normal(q):
-                return np.broadcast_to(np.array([0., sign, 1.])/np.sqrt(2.), q.shape)
+            def normal(q, _sign=sign):
+                return np.broadcast_to(np.array([0., _sign, 1.])/np.sqrt(2.), q.shape)
 
-            def mixed(q):
-                n = normal(q).copy()
+            def mixed(q, _normal=normal):
+                n = _normal(q).copy()
                 n[:, ::2] *= -1.
                 return n
 
             p = self.p.copy()
             p[..., 1] *= -sign
             expected = drape_surface(p, self.width, shoulder, normal, sign, self.gap, self.radius)
-            for normals in (lambda q: -normal(q), mixed):
+            for normals in (lambda q, _normal=normal: -_normal(q), mixed):
                 result = drape_surface(p, self.width, shoulder, normals, sign, self.gap, self.radius)
                 np.testing.assert_array_equal(result, expected)
                 self.assertTrue((sign*(result[..., 1]-p[..., 1]) >= 0.).all())
@@ -83,7 +83,7 @@ class TestDrape(unittest.TestCase):
                                   -1, self.gap, self.radius, strength=.75)
         for k in (.1, 10.):
             p = k*self.p
-            result = drape_surface(p, k*self.width, lambda q: k*shoulder(q/k), outward,
+            result = drape_surface(p, k*self.width, lambda q, _k=k: _k*shoulder(q/_k), outward,
                                    -1, k*self.gap, k*self.radius, strength=.75)
             np.testing.assert_array_equal(result[:, 0], p[:, 0])
             np.testing.assert_allclose(result-p, k*(reference-self.p), atol=k*1.e-15, rtol=1.e-13)
@@ -92,8 +92,8 @@ class TestDrape(unittest.TestCase):
         for fraction in (.25, .5, .75):
             z = (1.-fraction)*self.p[0, 16, 2] + fraction*self.p[0, 17, 2]
 
-            def narrow(q):
-                hit = (np.abs(q[..., 2]-z) < 1.e-8) & (q[..., 0] < 0.)
+            def narrow(q, _z=z):
+                hit = (np.abs(q[..., 2]-_z) < 1.e-8) & (q[..., 0] < 0.)
                 return np.where(hit, .05, -np.inf)
 
             def missing(q):

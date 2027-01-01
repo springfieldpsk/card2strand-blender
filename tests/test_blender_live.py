@@ -7,13 +7,14 @@ try:
     import bpy
 except ImportError:
     from unittest import SkipTest
-    raise SkipTest("Run with Blender --background -P tests/test_blender_live.py")
+    raise SkipTest("Run with Blender --background -P tests/test_blender_live.py") from None
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tests.test_blender_integration import _create_double_shell_hair_object
+
 import card2strand
 from card2strand.blender_ops.live_groom import _evaluated, _read, audit_live
-from tests.test_blender_integration import _create_double_shell_hair_object
 
 
 def main():

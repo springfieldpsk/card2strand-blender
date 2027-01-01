@@ -1,12 +1,14 @@
 """Synthetic regressions for dye, material, scale and atlas handling."""
-import unittest
 from dataclasses import replace
 from types import SimpleNamespace
+import unittest
 
 import numpy as np
 
 from card2strand.core.color_sampling import (
-    bilinear_sample_image, find_material_diffuse_images, sample_card_textures,
+    bilinear_sample_image,
+    find_material_diffuse_images,
+    sample_card_textures,
 )
 from card2strand.core.fringe_layers import FringeLayers, layer_fringe
 from card2strand.core.geometry import CardMesh

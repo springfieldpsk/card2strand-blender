@@ -109,9 +109,18 @@ class Card2StrandSettings(bpy.types.PropertyGroup):
         ("AUTO", "Detect Crown Band", "Look for a distinct arch joining the temples"),
         ("CURVE", "Curve Object", "Weave over each open spline in head space"),
         ("OFF", "Off", "Skip the separate plait")])
-    braid_bind_mode: EnumProperty(name="Braid Binding", default="RIGID", items=[
-        ("RIGID", "Skull Rigid", "Follow the three-anchor upper scalp frame for headband braids"),
-        ("SURFACE", "Deformable Cards", "Anchor the braid spine onto deforming hair cards so hanging braids bend in animation")])
+    braid_bind_mode: EnumProperty(
+        name="Braid Binding",
+        default="RIGID",
+        items=[
+            ("RIGID", "Skull Rigid", "Follow the three-anchor upper scalp frame for headband braids"),
+            (
+                "SURFACE",
+                "Deformable Cards",
+                "Anchor the braid spine onto deforming hair cards so hanging braids bend in animation",
+            ),
+        ],
+    )
     braid_object: PointerProperty(name="Braid Path", type=bpy.types.Object, poll=_poll_guide)
     braid_width: FloatProperty(name="Width / Head Radius", min=.02, max=.6, default=.20)
     braid_pitch: FloatProperty(name="Pitch / Head Radius", min=.12, max=2., default=.46)
@@ -131,14 +140,39 @@ class Card2StrandSettings(bpy.types.PropertyGroup):
         description="Mesh colliders below the head for bind clearance and optional live collision")
     collision_ceiling: FloatProperty(name="Upper Z / Head Radius", min=-5., max=1., default=-.56,
         description="Upper limit for body and clothing clearance in the local head frame")
-    shoulder_drape: FloatProperty(name="Shoulder Drape", min=0., max=1., default=.75,
-        description="Blend bind-pose clothing avoidance with 3D surface normals so locks drape over shoulders instead of flaring forward")
-    live_collision: BoolProperty(name="Live GN Collision", default=True,
-        description="Add a native Geometry Nodes per-frame collision pass using the selected colliders (no Python frame handlers)")
-    live_collision_viewport: BoolProperty(name="Collision in Viewport", default=True,
-        description="Evaluate live GN collision in the viewport (when off, runs at render and Alembic export time only)")
-    audit_frame_range: BoolProperty(name="Audit Frame Range", default=False,
-        description="Sample binding and intersection audits across the scene frame range and report the worst frame")
+    shoulder_drape: FloatProperty(
+        name="Shoulder Drape",
+        min=0.,
+        max=1.,
+        default=.75,
+        description=(
+            "Blend bind-pose clothing avoidance with 3D surface normals so locks drape over shoulders "
+            "instead of flaring forward"
+        ),
+    )
+    live_collision: BoolProperty(
+        name="Live GN Collision",
+        default=True,
+        description=(
+            "Add a native Geometry Nodes per-frame collision pass using the selected colliders "
+            "(no Python frame handlers)"
+        ),
+    )
+    live_collision_viewport: BoolProperty(
+        name="Collision in Viewport",
+        default=True,
+        description=(
+            "Evaluate live GN collision in the viewport "
+            "(when off, runs at render and Alembic export time only)"
+        ),
+    )
+    audit_frame_range: BoolProperty(
+        name="Audit Frame Range",
+        default=False,
+        description=(
+            "Sample binding and intersection audits across the scene frame range and report the worst frame"
+        ),
+    )
     audit_samples: IntProperty(name="Audit Frames", default=5, min=2, max=64,
         description="Number of evenly spaced frames sampled when auditing a frame range")
     color_calibration: FloatProperty(name="Auto Color", min=0., max=1., default=1.)
@@ -182,12 +216,17 @@ class Card2StrandSettings(bpy.types.PropertyGroup):
     # --- Topology & shell deduplication ---
     deduplicate_inner_shells: BoolProperty(
         name="Deduplicate Inner Shells",
-        description="Pair stitched double-sided hair shells, skip inner back-shells, and measure sculpted thickness",
+        description=(
+            "Pair stitched double-sided hair shells, skip inner back-shells, and measure sculpted thickness"
+        ),
         default=True,
     )
     skip_crown_cap: BoolProperty(
         name="Skip Crown Cap Dome",
-        description="Exclude the largest skull-hugging upper crown dome cluster (useful when keeping a separate crown underlay)",
+        description=(
+            "Exclude the largest skull-hugging upper crown dome cluster "
+            "(useful when keeping a separate crown underlay)"
+        ),
         default=False,
     )
     min_island_tris: IntProperty(
@@ -305,7 +344,9 @@ class Card2StrandSettings(bpy.types.PropertyGroup):
     )
     max_root_snap_mm: FloatProperty(
         name="Max Snap Dist (mm)",
-        description="Only snap roots within this distance (protects detached ponytail tie roots; 0 = snap all)",
+        description=(
+            "Only snap roots within this distance (protects detached ponytail tie roots; 0 = snap all)"
+        ),
         default=36.0,
         min=0.0,
         max=500.0,
@@ -433,12 +474,17 @@ class Card2StrandSettings(bpy.types.PropertyGroup):
     )
     alembic_anim_time_tag: BoolProperty(
         name="Blender 5.3 AnimTimeTag Fix",
-        description="Attach temporary zero-offset SceneTime GN modifier during animated export so frames 2..N are not skipped",
+        description=(
+            "Attach temporary zero-offset SceneTime GN modifier during animated export so frames 2..N "
+            "are not skipped"
+        ),
         default=True,
     )
     alembic_verify: BoolProperty(
         name="Verify Round-Trip",
-        description="Temporarily re-import the exported .abc to verify curve count, radius, and position error",
+        description=(
+            "Temporarily re-import the exported .abc to verify curve count, radius, and position error"
+        ),
         default=True,
     )
 

@@ -142,7 +142,10 @@ class CARD2STRAND_PT_main(bpy.types.Panel):
                     col.prop(settings, "braid_object")
                 else:
                     col.prop(settings, "braid_outset")
-                for key in ("braid_width", "braid_pitch", "braid_variation", "braid_taper_stagger", "braid_strands"):
+                for key in (
+                    "braid_width", "braid_pitch", "braid_variation",
+                    "braid_taper_stagger", "braid_strands",
+                ):
                     col.prop(settings, key)
             box = layout.box()
             box.label(text="Guides & Bind Clearance", icon="CURVE_DATA")

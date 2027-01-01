@@ -36,11 +36,11 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install core test dependencies
-        run: python -m pip install --upgrade pip numpy
+      - name: Install core test and static QA dependencies
+        run: python -m pip install --upgrade pip numpy ruff mypy coverage
 
-      - name: Verify core and build both packages
-        run: python -B scripts/ci_verify.py --core-only
+      - name: Verify lint, typing, core coverage, and both packages
+        run: python -B scripts/ci_verify.py --core-only --strict-qa
 
   blender-smoke-and-package:
     needs: core-and-package-check

@@ -2,17 +2,19 @@
 from pathlib import Path
 import sys
 from unittest import SkipTest
+
 try:
     import bpy
 except ImportError:
-    raise SkipTest("Run inside Blender")
+    raise SkipTest("Run inside Blender") from None
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import card2strand
-from card2strand.blender_ops.live_groom import _evaluated, audit_live
-from card2strand.blender_ops.guide_curves import read_guides
 from tests.test_blender_integration import _create_double_shell_hair_object
+
+import card2strand
+from card2strand.blender_ops.guide_curves import read_guides
+from card2strand.blender_ops.live_groom import _evaluated, audit_live
 
 
 def main():

@@ -169,7 +169,11 @@ def _verify_alembic_curves_in_scene(
     before_cache_names = set(bpy.data.cache_files.keys())
 
     bpy.ops.wm.alembic_import(filepath=str(abc_path), as_background_job=False, set_frame_range=False)
-    new_objs = [bpy.data.objects[n] for n in bpy.data.objects.keys() if n not in before_names]
+    new_objs = [
+        bpy.data.objects[n]
+        for n in bpy.data.objects.keys()  # noqa: SIM118 - Blender bpy_prop_collection keys() yields names
+        if n not in before_names
+    ]
     imp_curves = [o for o in new_objs if o.type == "CURVES"]
 
     try:

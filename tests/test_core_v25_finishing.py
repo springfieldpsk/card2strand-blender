@@ -3,13 +3,12 @@ from dataclasses import replace
 import unittest
 
 import numpy as np
+from tests.test_core_regions import ribbons
 
 from card2strand.core.braid import band_card, band_panel, weave
-from card2strand.core.crown import (comb_dome, fit_dome, frame, sample_crown_color,
-                                    splice_roots, temple_arc)
+from card2strand.core.crown import comb_dome, fit_dome, frame, sample_crown_color, splice_roots, temple_arc
 from card2strand.core.regions import head_layout
 from card2strand.core.silhouette import tail_shape
-from tests.test_core_regions import ribbons
 
 
 def directions(lon, lat):

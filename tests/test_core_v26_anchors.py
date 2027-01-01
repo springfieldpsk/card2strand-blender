@@ -9,7 +9,6 @@ from card2strand.core.geometry import CardMesh
 from card2strand.core.guides import resample
 from card2strand.core.regions import Layout
 
-
 TARGETS = np.array([[-.68, -.23, .99], [.68, -.23, .99], [0., .66, 1.02]])
 
 

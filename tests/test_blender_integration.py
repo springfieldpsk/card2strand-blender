@@ -5,7 +5,6 @@ Run via:
 """
 from __future__ import annotations
 
-import os
 from pathlib import Path
 import sys
 import tempfile
@@ -14,7 +13,7 @@ try:
     import bpy
 except ImportError:
     from unittest import SkipTest
-    raise SkipTest("Run with Blender --background -P tests/test_blender_integration.py")
+    raise SkipTest("Run with Blender --background -P tests/test_blender_integration.py") from None
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,15 +23,19 @@ if str(ROOT) not in sys.path:
 import card2strand
 
 
-def _create_double_shell_hair_object(name: str = "TestHairCards") -> tuple[bpy.types.Object, bpy.types.Image]:
-    """Create a 2-lock double-shell hair-card mesh (one V-axis, one 90-deg rotated U-axis) + diffuse texture."""
+def _create_double_shell_hair_object(
+    name: str = "TestHairCards",
+) -> tuple[bpy.types.Object, bpy.types.Image]:
+    """Create a 2-lock double-shell hair-card mesh (V-axis + 90-deg U-axis) and diffuse texture."""
     from tests.test_core_algorithm import _make_double_shell_card
 
     v1, f1, uv1 = _make_double_shell_card(
-        x_center=-0.04, y_outer=-0.10, thickness=0.010, z_top=1.38, length=0.22, width=0.045, rotate_uv_90=False
+        x_center=-0.04, y_outer=-0.10, thickness=0.010,
+        z_top=1.38, length=0.22, width=0.045, rotate_uv_90=False,
     )
     v2, f2, uv2 = _make_double_shell_card(
-        x_center=0.04, y_outer=-0.10, thickness=0.012, z_top=1.38, length=0.22, width=0.045, rotate_uv_90=True
+        x_center=0.04, y_outer=-0.10, thickness=0.012,
+        z_top=1.38, length=0.22, width=0.045, rotate_uv_90=True,
     )
     verts = np.vstack([v1, v2])
     faces = np.vstack([f1, f2 + len(v1)])
@@ -58,7 +61,7 @@ def _create_double_shell_hair_object(name: str = "TestHairCards") -> tuple[bpy.t
     img.pixels.foreach_set(px.ravel())
 
     mat = bpy.data.materials.new("TestCardMat")
-    if not mat.use_nodes:
+    if mat.node_tree is None:
         mat.use_nodes = True
     nt = mat.node_tree
     bsdf = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
@@ -127,7 +130,9 @@ def run_integration_test() -> None:
     for attr_name in ("position", "radius", "curve_id", "card_id", "is_flyaway", "hair_uv", "hair_color"):
         assert attr_name in cdata.attributes, f"Missing curve attribute: {attr_name}"
 
-    assert len(cdata.materials) == 1 and cdata.materials[0] is not None, "Principled Hair material not assigned!"
+    assert (
+        len(cdata.materials) == 1 and cdata.materials[0] is not None
+    ), "Principled Hair material not assigned!"
     mat = cdata.materials[0]
     bsdf = next((n for n in mat.node_tree.nodes if n.type == "BSDF_HAIR_PRINCIPLED"), None)
     assert bsdf is not None, "Principled Hair BSDF node missing from generated material!"

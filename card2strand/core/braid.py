@@ -84,7 +84,8 @@ def band_cards(layout, *, include_main: bool = False) -> list:
     if arch is not None:
         return [arch]
 
-    left, right = [], []
+    left: list[tuple] = []
+    right: list[tuple] = []
     candidates = layout.cap + layout.main if include_main else layout.cap
     for i, card in enumerate(candidates):
         p = card.vertices / layout.radius
@@ -144,7 +145,8 @@ def fitted_paths(layout, panel, width, outset):
     u = panel.copy()
     u[:, 2] -= .30
     theta = np.arctan2(u[:,0]/axes[0], u[:,2]/axes[2])
-    a = np.linspace(*np.percentile(theta, [.5,99.5]), 101)
+    lo_a, hi_a = np.percentile(theta, [.5, 99.5])
+    a = np.linspace(float(lo_a), float(hi_a), 101)
     kernel = np.exp(-.5*((a[:,None]-theta[None,:])/.115)**2)
     y = (kernel@u[:,1])/kernel.sum(1)
     y = np.clip(y, -.8*axes[1], .65*axes[1])

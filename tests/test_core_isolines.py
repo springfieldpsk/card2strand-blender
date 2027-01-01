@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import unittest
+
 import numpy as np
 
+from card2strand.core.fringe_layers import FringeLayers, layer_fringe
 from card2strand.core.geometry import classify_hair_islands
 from card2strand.core.isoline import trace_isolines
-from card2strand.core.fringe_layers import FringeLayers, layer_fringe
 
 
 class IsolineTests(unittest.TestCase):

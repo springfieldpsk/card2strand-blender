@@ -7,18 +7,19 @@ from unittest import SkipTest
 try:
     import bpy
 except ImportError:
-    raise SkipTest("Run inside Blender")
+    raise SkipTest("Run inside Blender") from None
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tests.test_core_algorithm import _make_strip_card
+
 import card2strand
 from card2strand.blender_ops import export_curves_to_alembic
 from card2strand.blender_ops.clearance import intersection_counts
 from card2strand.blender_ops.curves_builder import braid_of
 from card2strand.blender_ops.live_groom import _evaluated, _read, audit_live
 from card2strand.blender_ops.surface_follow import set_live_collision_enabled
-from tests.test_core_algorithm import _make_strip_card
 
 
 def link(name, data, collection=None):
@@ -234,7 +235,9 @@ def reload_and_export(scene, braid, hair, render_only):
         # Check every render-only archive sample against the live viewport.
         existing = set(bpy.data.objects)
         try:
-            bpy.ops.wm.alembic_import(filepath=report["filepath"], as_background_job=False, set_frame_range=False)
+            bpy.ops.wm.alembic_import(
+                filepath=report["filepath"], as_background_job=False, set_frame_range=False
+            )
             imported, = [o for o in bpy.data.objects if o not in existing and o.type == "CURVES"]
             for f in range(1, 6):
                 bpy.context.scene.frame_set(f)

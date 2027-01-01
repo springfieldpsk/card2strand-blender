@@ -39,8 +39,11 @@ class FringeLayers:
         lo, hi = np.asarray(self.tip_min), np.asarray(self.tip_max)
         if lo.shape != (3,) or hi.shape != (3,) or not np.all(lo < hi):
             raise ValueError("Expected two ordered tip bounds")
-        params = [self.pitch, self.height, self.sweep, self.stagger, self.wisps,
-                  self.start, self.radius, self.tip_body, self.brightness, self.contrast, self.fuzz, self.max_shift]
+        params = [
+            self.pitch, self.height, self.sweep, self.stagger, self.wisps,
+            self.start, self.radius, self.tip_body, self.brightness, self.contrast,
+            self.fuzz, self.max_shift,
+        ]
         if not np.isfinite(np.r_[lo, hi, params]).all() or not (
             self.pitch > 0 and min(self.height, self.sweep, self.stagger) >= 0
             and 0 <= self.wisps <= 1 and 0 <= self.start < 1 and self.radius > 0

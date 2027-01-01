@@ -109,7 +109,9 @@ def _make_double_shell_card(
     return verts, faces, uvs
 
 
-def _make_uv_sphere(center: np.ndarray, radius: float, n_lat: int = 10, n_lon: int = 16) -> tuple[np.ndarray, np.ndarray]:
+def _make_uv_sphere(
+    center: np.ndarray, radius: float, n_lat: int = 10, n_lon: int = 16
+) -> tuple[np.ndarray, np.ndarray]:
     verts = []
     for i in range(n_lat + 1):
         phi = np.pi * i / n_lat
@@ -153,10 +155,12 @@ class TestCard2StrandCore(unittest.TestCase):
     def test_connected_components_and_double_shell_classification(self) -> None:
         head_center = np.array([0.0, 0.0, 1.30], dtype=np.float64)
         v1, f1, uv1 = _make_double_shell_card(
-            x_center=-0.04, y_outer=-0.10, thickness=0.010, z_top=1.38, length=0.22, width=0.04, rotate_uv_90=False
+            x_center=-0.04, y_outer=-0.10, thickness=0.010,
+            z_top=1.38, length=0.22, width=0.04, rotate_uv_90=False,
         )
         v2, f2, uv2 = _make_double_shell_card(
-            x_center=0.04, y_outer=-0.10, thickness=0.012, z_top=1.38, length=0.20, width=0.04, rotate_uv_90=True
+            x_center=0.04, y_outer=-0.10, thickness=0.012,
+            z_top=1.38, length=0.20, width=0.04, rotate_uv_90=True,
         )
         verts = np.vstack([v1, v2])
         faces = np.vstack([f1, f2 + len(v1)])

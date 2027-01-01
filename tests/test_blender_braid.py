@@ -7,14 +7,16 @@ from unittest import SkipTest
 try:
     import bpy
 except ImportError:
-    raise SkipTest("Requires Blender")
+    raise SkipTest("Requires Blender") from None
 
 import numpy as np
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tests.test_core_regions import ribbons
+
 import card2strand
 from card2strand.blender_ops.curves_builder import braid_of
 from card2strand.blender_ops.live_groom import _evaluated, _read
-from tests.test_core_regions import ribbons
 
 
 def main():

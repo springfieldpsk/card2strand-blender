@@ -1,0 +1,93 @@
+[project]
+name = "card2strand"
+version = "2.7.0"
+description = "Generate live volumetric Blender hair curves that follow deforming hair cards"
+readme = "README.md"
+license = { text = "GPL-3.0-or-later" }
+requires-python = ">=3.10"
+authors = [{ name = "prsk" }]
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+  "numpy>=1.24",
+  "ruff>=0.8",
+  "mypy>=1.13",
+  "coverage>=7.6",
+]
+
+[project.urls]
+Homepage = "https://github.com/springfieldpsk/card2strand-blender"
+Issues = "https://github.com/springfieldpsk/card2strand-blender/issues"
+
+[tool.ruff]
+target-version = "py310"
+line-length = 110
+src = ["card2strand", "scripts", "tests"]
+
+[tool.ruff.lint]
+select = [
+  "E",
+  "F",
+  "W",
+  "I",
+  "B",
+  "UP",
+  "SIM",
+]
+ignore = [
+  "E741",    # Short geometric variable names (l, I) in vector math
+  "B008",    # Function calls in default arguments when intentional
+  "B905",    # Explicit zip(..., strict=...) optional on paired numpy iterables
+  "SIM108",  # Explicit if/else can be clearer than ternary in geometry code
+]
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/*.py" = ["E402"]
+"tests/*.py" = ["E402"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["card2strand"]
+force-sort-within-sections = true
+
+[tool.mypy]
+python_version = "3.10"
+follow_imports = "silent"
+warn_unused_ignores = true
+warn_redundant_casts = true
+no_implicit_optional = true
+check_untyped_defs = true
+ignore_missing_imports = true
+exclude = [
+  "^dist/",
+  "^video/",
+]
+
+[[tool.mypy.overrides]]
+module = [
+  "bpy",
+  "bpy.*",
+  "bmesh",
+  "bmesh.*",
+  "mathutils",
+  "mathutils.*",
+]
+ignore_missing_imports = true
+
+[tool.coverage.run]
+branch = true
+source = ["card2strand/core"]
+omit = [
+  "*/__pycache__/*",
+  "tests/*",
+]
+
+[tool.coverage.report]
+precision = 1
+show_missing = true
+skip_covered = false
+exclude_lines = [
+  "pragma: no cover",
+  "if TYPE_CHECKING:",
+  "if __name__ == .__main__.:",
+]

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
+import importlib.util
 import os
 from pathlib import Path
 import py_compile
@@ -14,7 +15,13 @@ from time import perf_counter
 import zipfile
 
 from build_extension import (
-    ROOT, build_zip, read_bl_info_version, read_manifest_version, sha256_file,
+    PKG_DIR,
+    ROOT,
+    build_zip,
+    extract_bl_info_version,
+    has_bl_info,
+    read_manifest_version,
+    sha256_file,
 )
 
 
@@ -53,10 +60,17 @@ class Report:
 
 
 def check_versions(expected: str | None) -> str:
-    manifest, legacy = read_manifest_version(), read_bl_info_version()
-    print(f"blender_manifest.toml={manifest}, bl_info={legacy}", flush=True)
-    if manifest != legacy or (expected is not None and manifest != expected):
-        raise ValueError(f"Version mismatch: manifest={manifest}, bl_info={legacy}, expected={expected!r}")
+    manifest = read_manifest_version()
+    init_path = PKG_DIR / "__init__.py"
+    if has_bl_info(init_path.read_text(encoding="utf-8"), filename=str(init_path)):
+        raise ValueError(f"{init_path} must not define legacy bl_info for Blender Extensions Platform")
+    manifest_text = (PKG_DIR / "blender_manifest.toml").read_text(encoding="utf-8")
+    for required in ("copyright", 'license = ["SPDX:GPL-3.0-or-later"]', "[build]"):
+        if required not in manifest_text:
+            raise ValueError(f"blender_manifest.toml missing required entry: {required}")
+    print(f"blender_manifest.toml={manifest}, __init__.py bl_info=absent (compliant)", flush=True)
+    if expected is not None and manifest != expected:
+        raise ValueError(f"Version mismatch: manifest={manifest}, expected={expected!r}")
     return manifest
 
 
@@ -70,7 +84,7 @@ def check_syntax():
     print(f"Compiled {count} Python files")
 
 
-def verify_zip(path: Path, extension: bool):
+def verify_zip(path: Path, extension: bool, expected_version: str | None = None):
     prefix = "" if extension else "card2strand/"
     required = {prefix + name for name in ("__init__.py", "LICENSE", "README.md")}
     if extension:
@@ -93,6 +107,16 @@ def verify_zip(path: Path, extension: bool):
                 raise ValueError(f"{path}: unexpected member {name!r}")
         if corrupt := archive.testzip():
             raise ValueError(f"{path}: CRC mismatch in {corrupt}")
+        init_src = archive.read(prefix + "__init__.py").decode("utf-8")
+        if extension:
+            if has_bl_info(init_src, filename=f"{path.name}:__init__.py"):
+                raise ValueError(f"{path}: extension __init__.py must not define bl_info")
+        else:
+            if "card2strand/blender_manifest.toml" in names:
+                raise ValueError(f"{path}: legacy ZIP must not include blender_manifest.toml")
+            legacy_ver = extract_bl_info_version(init_src, filename=f"{path.name}:{prefix}__init__.py")
+            if expected_version is not None and legacy_ver != expected_version:
+                raise ValueError(f"{path}: legacy bl_info version {legacy_ver!r} != {expected_version!r}")
 
 
 def package(dist: Path, version: str) -> Path:
@@ -101,8 +125,9 @@ def package(dist: Path, version: str) -> Path:
     archives = (extension, legacy)
     lines = []
     for path in archives:
-        build_zip(path, extension_layout=path == extension)
-        verify_zip(path, extension=path == extension)
+        is_ext = path == extension
+        build_zip(path, extension_layout=is_ext)
+        verify_zip(path, extension=is_ext, expected_version=version)
         lines.append(f"{sha256_file(path)}  {path.name}\n")
     sums = dist / "SHA256SUMS.txt"
     with sums.open("w", encoding="ascii", newline="\n") as output:
@@ -204,19 +229,85 @@ s.alembic_filepath = str(abc)
 s.alembic_use_scene_range = True
 s.alembic_verify = True
 assert ops.export_alembic() == {"FINISHED"}, s.last_status
-assert abc.stat().st_size > 0 and "verified 256 curves at [1, 2, 3], radius=OK" in s.last_status, s.last_status
+assert abc.stat().st_size > 0, s.last_status
+assert "verified 256 curves at [1, 2, 3], radius=OK" in s.last_status, s.last_status
 print("[OK] Alembic round trip:", s.last_status)
 """
 
 NATIVE_SMOKE = SAMPLE + """
 assert "BLENDER_USER_EXTENSIONS" not in os.environ
-assert bpy.ops.wm.open_mainfile(filepath=str(Path("smoke.blend").resolve()), use_scripts=False) == {"FINISHED"}
+smoke_blend = str(Path("smoke.blend").resolve())
+assert bpy.ops.wm.open_mainfile(filepath=smoke_blend, use_scripts=False) == {"FINISHED"}
 assert not hasattr(bpy.context.scene, "card2strand")
 assert "card2strand" not in sys.modules and "bl_ext.user_default.card2strand" not in sys.modules
 for frame in (1, 2, 3):
     assert sample(frame) == Path(f"frame-{frame}.bin").read_bytes(), f"Native playback differs at F{frame}"
 print("[OK] Add-on disabled: Geometry Nodes positions identical at F1, F2 and F3")
 """
+
+
+def _has_module(name: str) -> bool:
+    return importlib.util.find_spec(name) is not None
+
+
+def run_static_qa(report: Report, *, strict: bool) -> None:
+    if _has_module("ruff"):
+        with report.step("Static lint (ruff)"):
+            subprocess.run(
+                [sys.executable, "-B", "-m", "ruff", "check", "card2strand", "scripts", "tests"],
+                cwd=ROOT,
+                check=True,
+            )
+    elif strict:
+        raise ValueError("ruff is required with --strict-qa (pip install ruff)")
+
+    if _has_module("mypy"):
+        with report.step("Type check (mypy)"):
+            subprocess.run(
+                [
+                    sys.executable, "-B", "-m", "mypy",
+                    "card2strand/core", "scripts/build_extension.py", "scripts/ci_verify.py",
+                ],
+                cwd=ROOT,
+                check=True,
+            )
+    elif strict:
+        raise ValueError("mypy is required with --strict-qa (pip install mypy)")
+
+
+def run_core_tests(report: Report, *, strict: bool, min_coverage: float) -> None:
+    use_cov = _has_module("coverage")
+    if strict and not use_cov:
+        raise ValueError("coverage is required with --strict-qa (pip install coverage)")
+
+    with report.step("Core unit tests" + (" + coverage" if use_cov else "")):
+        if use_cov:
+            with tempfile.TemporaryDirectory(prefix="card2strand-cov-") as tmp:
+                cov_file = Path(tmp) / ".coverage"
+                env = os.environ.copy()
+                env["COVERAGE_FILE"] = str(cov_file)
+                subprocess.run(
+                    [
+                        sys.executable, "-B", "-m", "coverage", "run",
+                        "-m", "unittest", "discover", "-s", "tests", "-p", "test_core_*.py",
+                    ],
+                    cwd=ROOT,
+                    env=env,
+                    check=True,
+                )
+                cmd = [sys.executable, "-B", "-m", "coverage", "report", "--sort=cover"]
+                if min_coverage > 0:
+                    cmd.append(f"--fail-under={min_coverage:g}")
+                subprocess.run(cmd, cwd=ROOT, env=env, check=True)
+        else:
+            subprocess.run(
+                [
+                    sys.executable, "-B", "-m", "unittest",
+                    "discover", "-s", "tests", "-p", "test_core_*.py",
+                ],
+                cwd=ROOT,
+                check=True,
+            )
 
 
 def blender_env(root: Path) -> dict[str, str]:
@@ -229,7 +320,7 @@ def blender_env(root: Path) -> dict[str, str]:
     return env
 
 
-def blender_checks(args, archive: Path, report: Report, work: Path):
+def blender_checks(args, archive: Path, version: str, report: Report, work: Path):
     with report.step("Extension validate"):
         binary = args.blender or shutil.which("blender")
         if not binary:
@@ -244,6 +335,18 @@ def blender_checks(args, archive: Path, report: Report, work: Path):
             subprocess.run([*base, *command], cwd=work, env=env, check=True)
 
         run(installed, "--command", "extension", "validate", archive)
+
+    with report.step("Official extension build"):
+        store_out = work / "store"
+        store_out.mkdir()
+        run(
+            installed, "--command", "extension", "build",
+            "--source-dir", ROOT / "card2strand", "--output-dir", store_out,
+        )
+        built_zip = store_out / f"card2strand-{version}.zip"
+        if not built_zip.is_file() or not built_zip.stat().st_size:
+            raise ValueError(f"Expected built extension archive missing or empty: {built_zip}")
+        run(installed, "--command", "extension", "validate", built_zip)
 
     python_flags = ("--disable-autoexec", "--python-exit-code", "1")
     if not args.skip_install_smoke:
@@ -260,8 +363,9 @@ def blender_checks(args, archive: Path, report: Report, work: Path):
         suites = sorted((ROOT / "tests").glob("test_blender_*.py"))
         if not suites:
             raise ValueError("No test_blender_*.py suites found")
+        ignore = shutil.ignore_patterns("__pycache__", "*.pyc")
         for folder in ("card2strand", "tests"):
-            shutil.copytree(ROOT / folder, work / folder, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            shutil.copytree(ROOT / folder, work / folder, ignore=ignore)
     for suite in suites:
         with report.step(suite.name):
             run(env, *python_flags, "-P", work / "tests" / suite.name)
@@ -279,11 +383,27 @@ def blender_checks(args, archive: Path, report: Report, work: Path):
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--blender", type=Path, metavar="PATH", help="Blender executable (default: search PATH)")
+    parser.add_argument(
+        "--blender", type=Path, metavar="PATH", help="Blender executable (default: search PATH)"
+    )
     parser.add_argument("--core-only", action="store_true", help="Skip all Blender steps")
     parser.add_argument("--expected-version", metavar="X.Y.Z", help="Require this exact package version")
     parser.add_argument("--skip-install-smoke", action="store_true", help="Skip install and native reload")
-    parser.add_argument("--with-demo", action="store_true", help="Also build and render the demo in isolation")
+    parser.add_argument(
+        "--with-demo", action="store_true", help="Also build and render the demo in isolation"
+    )
+    parser.add_argument(
+        "--strict-qa",
+        action="store_true",
+        help="Require ruff, mypy, and coverage checks to run and pass",
+    )
+    parser.add_argument(
+        "--min-coverage",
+        type=float,
+        default=85.0,
+        metavar="PCT",
+        help="Minimum core branch/statement coverage percentage when coverage is installed",
+    )
     parser.add_argument("--dist-dir", type=Path, default=ROOT / "dist", metavar="PATH")
     args = parser.parse_args()
     report = Report()
@@ -293,16 +413,13 @@ def main() -> int:
             version = check_versions(args.expected_version)
         with report.step("Python syntax"):
             check_syntax()
-        with report.step("Core unit tests"):
-            subprocess.run(
-                [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "test_core_*.py"],
-                cwd=ROOT, check=True,
-            )
+        run_static_qa(report, strict=args.strict_qa)
+        run_core_tests(report, strict=args.strict_qa, min_coverage=args.min_coverage)
         with report.step("ZIP layouts and SHA-256"):
             archive = package(args.dist_dir.expanduser().resolve(), version)
         if not args.core_only:
             with tempfile.TemporaryDirectory(prefix="card2strand-") as tmp:
-                blender_checks(args, archive, report, Path(tmp))
+                blender_checks(args, archive, version, report, Path(tmp))
         success = True
     except subprocess.CalledProcessError as exc:
         print(f"Command failed with exit code {exc.returncode}. See output above.", file=sys.stderr)

@@ -1,6 +1,6 @@
 """Bind-time head and garment envelopes. No runtime Python."""
-import numpy as np
 from mathutils.bvhtree import BVHTree
+import numpy as np
 
 from ..core.geometry import _barycentric_weights_batch, compute_angle_weighted_normals
 from ..core.guides import clear_surface, detour, drape_surface, limit_bends, restore_length
@@ -127,7 +127,9 @@ class Envelope:
             i, origins, delta = i[near], origins[near], delta[near]
         lengths = np.linalg.norm(delta, axis=1)
         directions = delta / np.maximum(lengths[:, None], 1.e-12) if epsilon else delta
-        for row, origin, vector, length in zip(active[i], origins.tolist(), directions.tolist(), lengths.tolist()):
+        for row, origin, vector, length in zip(
+            active[i], origins.tolist(), directions.tolist(), lengths.tolist()
+        ):
             if flags[row] or length <= epsilon:
                 continue
             hit = self.tree.ray_cast(origin, vector, length)[3]

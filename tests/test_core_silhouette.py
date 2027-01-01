@@ -1,13 +1,14 @@
 """Synthetic ties, loose sections and braid guides. No external assets."""
 from dataclasses import replace
 import unittest
+
 import numpy as np
+from tests.test_core_regions import ribbons
 
 from card2strand.core.braid import braid_paths, weave
 from card2strand.core.crown import comb_dome, frame, splice_roots
 from card2strand.core.regions import head_layout, trace_regions
 from card2strand.core.silhouette import shape_back
-from tests.test_core_regions import ribbons
 
 
 class SilhouetteTests(unittest.TestCase):

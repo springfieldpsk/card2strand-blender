@@ -1,11 +1,12 @@
 """Generated ribbons exercise filtering, proportional density and the crown frame."""
-import unittest
 from dataclasses import replace
+import unittest
+
 import numpy as np
 
 from card2strand.core.crown import comb_dome, frame
 from card2strand.core.geometry import CardMesh
-from card2strand.core.regions import allocate, head_layout, accent_masks, trace_regions
+from card2strand.core.regions import accent_masks, allocate, head_layout, trace_regions
 
 
 def ribbons():

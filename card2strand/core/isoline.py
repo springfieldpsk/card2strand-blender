@@ -147,7 +147,7 @@ def trace_isolines(cards, center, *, count, steps, seed, min_length, axis="AUTO"
     rng = np.random.default_rng(seed)
     fields, faces, points, indices, uvs, islands, sampling = [], [], [], [], [], [], []
     bounds = []
-    axes = Counter()
+    axes: Counter[str] = Counter()
     offset = 0
     face_offset = 0
     for card in cards:
@@ -166,7 +166,9 @@ def trace_isolines(cards, center, *, count, steps, seed, min_length, axis="AUTO"
         fields.append(field)
         points.append(card.vertices)
         faces.append(card.faces + offset)
-        indices.append(card.source_indices if card.source_indices is not None else np.arange(len(field)) + offset)
+        indices.append(
+            card.source_indices if card.source_indices is not None else np.arange(len(field)) + offset
+        )
         if card.uvs is not None:
             uvs.append(card.uvs)
         islands.extend([card.island_id] * len(card.faces))
@@ -180,7 +182,7 @@ def trace_isolines(cards, center, *, count, steps, seed, min_length, axis="AUTO"
     field = np.concatenate(fields).astype(float)
     uv = np.vstack(uvs) if len(uvs) == len(points) else None
     source = np.concatenate(indices).astype(np.int32)
-    islands = np.array(islands, np.int32)
+    island_ids = np.array(islands, np.int32)
     p, q, r = vertices[triangles].transpose(1, 0, 2)
     area = np.linalg.norm(np.cross(q - p, r - p), axis=1)
     if sampling:
@@ -247,7 +249,7 @@ def trace_isolines(cards, center, *, count, steps, seed, min_length, axis="AUTO"
             if not found and attempts >= 4096:
                 break
             continue
-        chunks["card_ids"].append(islands[np.asarray(origins)[valid]])
+        chunks["card_ids"].append(island_ids[np.asarray(origins)[valid]])
         chunks["positions"].append(pos.astype(np.float32))
         for name, idx in (("edge_a", a), ("edge_b", b), ("face_c", c)):
             chunks[name].append(source[idx])
@@ -261,6 +263,6 @@ def trace_isolines(cards, center, *, count, steps, seed, min_length, axis="AUTO"
     if found < count:
         raise NoOpenPaths(f"Traced {found}/{count} open strands. Check flow direction, lower Min Lock "
                          "Length or switch to Classic for closed/irregular cards.")
-    result = {name: np.concatenate(parts)[:count] for name, parts in chunks.items()}
+    result: dict[str, object] = {name: np.concatenate(parts)[:count] for name, parts in chunks.items()}
     result["axes"] = dict(axes)
     return result

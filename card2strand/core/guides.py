@@ -34,8 +34,10 @@ def _match(points, guides, radius):
     batch = max(1, 250000 // len(guides))
     for start in range(0, len(points), batch):
         sl = slice(start, start+batch)
-        error = sum(w * np.sum((points[sl, None, j] - guides[None, :, j])**2, axis=2)
-                    for j, w in ((0, .75), (k, .25)))
+        error = (
+            .75 * np.sum((points[sl, None, 0] - guides[None, :, 0])**2, axis=2)
+            + .25 * np.sum((points[sl, None, k] - guides[None, :, k])**2, axis=2)
+        )
         indices[sl] = error.argmin(1)
         weights[sl] = np.maximum(0., 1 - error.min(1) / radius**2)**2
     return indices, weights
@@ -64,7 +66,9 @@ def comb(points, bundles, strength, guides=None, radius=.035):
     amount = (strength * weights[:, None] * ramp * np.clip(agree + .25, 0., 1.))[..., None]
     direction = _unit(tangent + amount * (target - tangent))
     result = points.copy()
-    result[:, 1:] = points[:, :1] + np.cumsum(direction * np.linalg.norm(delta, axis=2, keepdims=True), axis=1)
+    result[:, 1:] = points[:, :1] + np.cumsum(
+        direction * np.linalg.norm(delta, axis=2, keepdims=True), axis=1
+    )
     result[weights == 0] = points[weights == 0]
     return result
 
@@ -84,12 +88,12 @@ def detour(points, surface, sign, gap, radius, ceiling):
     ramp = side*t*t*(3-2*t)
     ramp[:, 0] = 0.
     options = np.linspace(0., .72*radius, 13)
-    scores = []
+    score_rows: list[np.ndarray] = []
     for d in options:
         paths[..., 0] = x[move] + d*ramp
         deficit = np.maximum(0., surface(paths)+gap-sign*paths[..., 1])
-        scores.append(deficit.max(1)**2 + .40*d*d)
-    scores = np.array(scores)
+        score_rows.append(deficit.max(1)**2 + .40*d*d)
+    scores = np.array(score_rows)
     weights = np.exp((scores.min(0)-scores)/(.095*radius)**2)
     distance = np.average(np.broadcast_to(options[:, None], scores.shape), axis=0, weights=weights)
     gain = np.clip((cost[move]/radius-.10)/.22, 0., 1.)

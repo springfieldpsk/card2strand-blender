@@ -1,7 +1,8 @@
 """Import and create editable Blender Curve guides in world coordinates."""
 import bpy
-import numpy as np
 from mathutils.geometry import interpolate_bezier
+import numpy as np
+
 from ..core.guides import mean_guides, resample
 
 

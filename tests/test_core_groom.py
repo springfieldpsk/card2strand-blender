@@ -1,4 +1,5 @@
 import unittest
+
 import numpy as np
 
 from card2strand.core.guides import clear_surface, comb, detour, limit_bends, restore_length

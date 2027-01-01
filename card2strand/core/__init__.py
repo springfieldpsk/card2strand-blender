@@ -1,9 +1,4 @@
 """Core pure-NumPy Card-to-Strand algorithms (zero third-party dependencies)."""
-from .fringe_layers import FringeLayers, layer_fringe
-from .crown import comb_dome
-from .regions import allocate, head_layout, trace_regions
-from .isoline import trace_isolines
-from .strand_volume import StrandVolume, project_volume, volume_offsets
 from .color_sampling import (
     bilinear_sample_image,
     extract_blender_image_linear_rgb,
@@ -12,6 +7,8 @@ from .color_sampling import (
     sample_card_textures,
     srgb_to_linear,
 )
+from .crown import comb_dome
+from .fringe_layers import FringeLayers, layer_fringe
 from .generator import (
     GenerationConfig,
     compute_smooth_curl_noise,
@@ -27,6 +24,9 @@ from .geometry import (
     compute_angle_weighted_normals,
     connected_components_from_faces,
 )
+from .isoline import trace_isolines
+from .regions import allocate, head_layout, trace_regions
+from .strand_volume import StrandVolume, project_volume, volume_offsets
 
 __all__ = [
     "CardMesh",

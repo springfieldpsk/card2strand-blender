@@ -9,18 +9,18 @@ from unittest.mock import patch
 try:
     import bpy
 except ImportError:
-    raise SkipTest("Requires Blender")
+    raise SkipTest("Requires Blender") from None
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tests.test_core_archetypes import Groom, R, T, xyz
+
 import card2strand
 from card2strand.blender_ops import live_groom
 from card2strand.blender_ops.curves_builder import braid_of
 from card2strand.blender_ops.live_groom import _evaluated, _prescreen_volume, _read, audit_live
 from card2strand.core.regions import ACCENT
-from tests.test_core_archetypes import Groom, R, T, xyz
-
 
 BLACK, RED = (.02, .02, .02), (.75, .06, .05)
 

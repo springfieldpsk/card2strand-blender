@@ -4,7 +4,14 @@ import unittest
 import numpy as np
 
 from card2strand.core.braid import (
-    band_card, band_cards, bind_braid_spines, braid_paths, ease_crossovers, fitted_paths, strip_path, weave,
+    band_card,
+    band_cards,
+    bind_braid_spines,
+    braid_paths,
+    ease_crossovers,
+    fitted_paths,
+    strip_path,
+    weave,
 )
 from card2strand.core.color_sampling import sample_card_textures
 from card2strand.core.crown import comb_dome, frame, splice_roots
@@ -12,11 +19,17 @@ from card2strand.core.geometry import CardMesh
 from card2strand.core.isoline import trace_isolines
 from card2strand.core.pigment import calibrate
 from card2strand.core.regions import (
-    ACCENT, BACK, FRONT, SIDE, accent_masks, estimate_origin, head_layout, trace_regions,
+    ACCENT,
+    BACK,
+    FRONT,
+    SIDE,
+    accent_masks,
+    estimate_origin,
+    head_layout,
+    trace_regions,
 )
 from card2strand.core.silhouette import fill_gaps, shape_back, tail_groups
 from card2strand.core.strand_volume import StrandVolume, volume_offsets
-
 
 R = .105
 T = np.linspace(0., 1., 21)

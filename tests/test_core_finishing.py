@@ -1,12 +1,13 @@
 """Regression checks for crown flow, volume, tip arcs and plait variation."""
 import unittest
+
 import numpy as np
+from tests.test_core_regions import ribbons
 
 from card2strand.core.braid import weave
-from card2strand.core.crown import comb_dome, splice_roots, front_profile, temple_arc, frame
+from card2strand.core.crown import comb_dome, frame, front_profile, splice_roots, temple_arc
 from card2strand.core.regions import head_layout, trace_regions
 from card2strand.core.silhouette import shape_back, tail_shape
-from tests.test_core_regions import ribbons
 
 
 class FinishingTests(unittest.TestCase):
