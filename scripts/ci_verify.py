@@ -406,7 +406,10 @@ def trace_call(frame, event, arg):
             norm = os.path.normcase(abs_path)
             if norm.startswith(target_prefix):
                 rel = os.path.relpath(abs_path, target_abs).replace(os.sep, "/")
-                hits.setdefault(rel, set())
+                if rel.startswith("core/"):
+                    rel = None
+                else:
+                    hits.setdefault(rel, set())
             else:
                 rel = None
         file_cache[filename] = rel
