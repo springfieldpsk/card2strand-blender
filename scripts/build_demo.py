@@ -6,8 +6,8 @@ from pathlib import Path
 import sys
 
 import bpy
-import numpy as np
 from mathutils import Vector
+import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -67,7 +67,8 @@ def swatch(scene):
     img.pixels.foreach_set(rgba.ravel())
     img.pack()
     mat = bpy.data.materials.new("Card color")
-    mat.use_nodes = True
+    if mat.node_tree is None:
+        mat.use_nodes = True
     tex = mat.node_tree.nodes.new("ShaderNodeTexImage")
     tex.image = img
     tex.location = (-540, 240)
@@ -97,7 +98,8 @@ def studio(scene):
         light.energy, light.size, light.color = watts, size, rgb
         aim(bpy.data.objects.new(label, light), loc)
     scene.world = bpy.data.worlds.new("Slate")
-    scene.world.use_nodes = True
+    if scene.world.node_tree is None:
+        scene.world.use_nodes = True
     scene.world.node_tree.nodes.get("Background").inputs[0].default_value = (.009, .013, .027, 1.)
     scene.render.engine = "CYCLES"
     scene.cycles.device = "CPU"

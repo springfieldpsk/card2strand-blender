@@ -71,7 +71,12 @@ def extract_blender_image_linear_rgb(image: Any) -> np.ndarray | None:
     if hasattr(image, "colorspace_settings") and image.colorspace_settings is not None:
         cs_name = str(image.colorspace_settings.name).casefold()
     # Blender Image.pixels stores raw encoded pixel values (sRGB for PNG/JPG, linear for EXR)
-    is_linear = ("linear" in cs_name) or ("non-color" in cs_name) or ("raw" in cs_name) or bool(getattr(image, "is_float", False))
+    is_linear = (
+        ("linear" in cs_name)
+        or ("non-color" in cs_name)
+        or ("raw" in cs_name)
+        or bool(getattr(image, "is_float", False))
+    )
     if not is_linear:
         rgb = srgb_to_linear(rgb)
     return rgb
@@ -85,7 +90,7 @@ def find_material_diffuse_image(mesh_obj: Any) -> Any | None:
     fallback_img = None
 
     for mat in materials:
-        if mat is None or not getattr(mat, "use_nodes", False) or mat.node_tree is None:
+        if mat is None or getattr(mat, "node_tree", None) is None:
             continue
         nodes = mat.node_tree.nodes
 
@@ -102,7 +107,8 @@ def find_material_diffuse_image(mesh_obj: Any) -> Any | None:
         for node in nodes:
             if node.type == "TEX_IMAGE" and node.image is not None:
                 name_lc = node.image.name.casefold()
-                if any(tok in name_lc for tok in ("hair_d", "diffuse", "albedo", "basecolor", "color", "_d.")):
+                tokens = ("hair_d", "diffuse", "albedo", "basecolor", "color", "_d.")
+                if any(tok in name_lc for tok in tokens):
                     return node.image
                 if fallback_img is None:
                     fallback_img = node.image

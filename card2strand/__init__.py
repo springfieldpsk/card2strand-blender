@@ -13,17 +13,6 @@ except ImportError:  # pragma: no cover - allows importing card2strand.core outs
     bpy = None
     PointerProperty = None
 
-# Legacy bl_info fallback for Blender installations loading directly from scripts/addons/
-bl_info = {
-    "name": "Card2Strand Hair Generator",
-    "author": "prsk",
-    "version": (2, 7, 0),
-    "blender": (4, 2, 0),
-    "location": "View3D > Sidebar > Card2Strand",
-    "description": "Generate layered hair from cards with live Surface Follow or static volume",
-    "category": "Object",
-}
-
 
 def register() -> None:
     if bpy is None:

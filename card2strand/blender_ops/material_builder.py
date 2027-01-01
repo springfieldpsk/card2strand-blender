@@ -5,7 +5,6 @@ import math
 
 import bpy
 
-
 _DEFAULT_WINDOW_LIGHT_DIR = (-0.28, -0.743, 0.603)
 
 
@@ -58,7 +57,7 @@ def build_principled_hair_material(
     else:
         mat = bpy.data.materials.new(name=name)
 
-    if not mat.use_nodes:
+    if mat.node_tree is None:
         mat.use_nodes = True
     nt = mat.node_tree
     nt.nodes.clear()
