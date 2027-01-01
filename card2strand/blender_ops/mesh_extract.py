@@ -17,6 +17,11 @@ def _acquire_mesh(obj: bpy.types.Object, use_evaluated: bool = True) -> tuple[bp
     return obj.data, None
 
 
+def _transform_vectors(vectors: np.ndarray, linear: np.ndarray) -> np.ndarray:
+    """Batch vectors @ linear.T with mathutils' float products and double sums."""
+    return (vectors[:, None, :] * linear).sum(axis=2, dtype=np.float64)
+
+
 def extract_hair_mesh_world(
     obj: bpy.types.Object,
     *,
@@ -35,7 +40,8 @@ def extract_hair_mesh_world(
     mesh, eval_owner = _acquire_mesh(obj, use_evaluated=use_evaluated)
     try:
         mat_world = (eval_owner or obj).matrix_world
-        mat_nrm = mat_world.to_3x3().inverted_safe().transposed()
+        mat = np.asarray(mat_world, dtype=np.float32)
+        mat_nrm = np.asarray(mat_world.to_3x3().inverted_safe().transposed(), dtype=np.float32)
         # Reflections reverse winding, while inverse-transpose normals stay outward.
         flip_winding = mat_world.determinant() < 0.0
 
@@ -59,61 +65,75 @@ def extract_hair_mesh_world(
                 uv_layer = mesh.uv_layers.active or mesh.uv_layers[0]
         uv_data = uv_layer.data if uv_layer is not None else None
 
+        v_co = np.empty((len(mesh.vertices), 3), np.float32)
+        v_nrm = np.empty_like(v_co)
+        p_nrm = np.empty((len(mesh.polygons), 3), np.float32)
+        loop_v = np.empty(len(mesh.loops), np.int32)
+        mesh.vertices.foreach_get("co", v_co.ravel())
+        mesh.vertices.foreach_get("normal", v_nrm.ravel())
+        mesh.polygons.foreach_get("normal", p_nrm.ravel())
+        mesh.loops.foreach_get("vertex_index", loop_v)
+
         mesh.calc_loop_triangles()
+        triangles = mesh.loop_triangles
+        tri_loops = np.empty((len(triangles), 3), np.int32)
+        tri_polys = np.empty(len(triangles), np.int32)
+        tri_mats = np.empty_like(tri_polys)
+        triangles.foreach_get("loops", tri_loops.ravel())
+        triangles.foreach_get("polygon_index", tri_polys)
+        triangles.foreach_get("material_index", tri_mats)
 
-        h_verts: list[tuple[float, float, float]] = []
-        source_indices = []
-        h_nrms: list[tuple[float, float, float]] = []
-        h_uvs: list[tuple[float, float]] = []
-        h_tris: list[tuple[int, int, int]] = []
-        h_mats: list[int] = []
-        key_map: dict[tuple[int, int, int], int] = {}
+        flat_loops = tri_loops.ravel()
+        flat_vi = loop_v[flat_loops]
+        keys = flat_vi
+        if uv_data is not None:
+            loop_uvs = np.empty((len(mesh.loops), 2), np.float32)
+            uv_data.foreach_get("uv", loop_uvs.ravel())
+            # Scale in double precision to match Python round near half steps.
+            quantized = np.rint(loop_uvs.astype(np.float64) * 10000.0)[flat_loops]
+            if not np.isfinite(quantized).all():
+                # Raise the same ValueError or OverflowError as scalar round.
+                round(float(quantized[~np.isfinite(quantized)][0]))
+            if np.any(np.abs(quantized) >= 2**63):
+                # Preserve distinct huge UVs without overflowing the integer key.
+                quantized[quantized == 0.] = 0.  # canonicalize signed zero
+                quantized = quantized.view(np.int64)
+            keys = np.empty(len(flat_vi), dtype=[("vi", np.int32), ("u", np.int64), ("v", np.int64)])
+            keys["vi"] = flat_vi
+            keys["u"], keys["v"] = quantized.T
+            # Packed integer records can be compared as bytes without field dispatch.
+            keys = keys.view(np.void)
 
-        loops = mesh.loops
-        verts = mesh.vertices
-        polys = mesh.polygons
-
-        for tri in mesh.loop_triangles:
-            p_nrm = polys[tri.polygon_index].normal
-            corners: list[int] = []
-            for li in tri.loops:
-                vi = loops[li].vertex_index
-                if uv_data is not None:
-                    uv = uv_data[li].uv
-                    key = (vi, int(round(uv.x * 10000.0)), int(round(uv.y * 10000.0)))
-                else:
-                    uv = None
-                    key = (vi, 0, 0)
-
-                idx = key_map.get(key)
-                if idx is None:
-                    idx = len(h_verts)
-                    key_map[key] = idx
-                    source_indices.append(vi)
-                    v = verts[vi]
-                    co_w = mat_world @ v.co
-                    h_verts.append((co_w.x, co_w.y, co_w.z))
-                    vn_local = v.normal if v.normal.length > 1e-6 else p_nrm
-                    vn_w = (mat_nrm @ vn_local).normalized()
-                    h_nrms.append((vn_w.x, vn_w.y, vn_w.z))
-                    if uv is not None:
-                        h_uvs.append((uv.x, uv.y))
-                corners.append(idx)
-
-            if flip_winding:
-                h_tris.append((corners[0], corners[2], corners[1]))
-            else:
-                h_tris.append((corners[0], corners[1], corners[2]))
-            h_mats.append(int(tri.material_index))
+        # Restore traversal order, including the first UV and polygon at each seam.
+        _, first, inverse = np.unique(keys, return_index=True, return_inverse=True)
+        order = np.argsort(first)
+        first = first[order]
+        remap = np.empty(len(order), np.int32)
+        remap[order] = np.arange(len(order), dtype=np.int32)
+        tris = remap[inverse].reshape(-1, 3)
+        if flip_winding:
+            tris = tris[:, [0, 2, 1]]
+        source_indices = flat_vi[first]
+        verts_w = (_transform_vectors(v_co[source_indices], mat[:3, :3]) + mat[:3, 3]).astype(np.float32)
+        vn_local = v_nrm[source_indices]
+        fallback = ~(np.linalg.norm(vn_local.astype(np.float64), axis=1) > 1.e-6)
+        vn_local[fallback] = p_nrm[tri_polys[first[fallback] // 3]]
+        normals = _transform_vectors(vn_local, mat_nrm).astype(np.float32)
+        # Vector.normalized() checks squared length, then rounds before reciprocal.
+        length_sq = np.square(normals, dtype=np.float64).sum(axis=1)
+        valid = length_sq > 1.e-35
+        lengths = np.sqrt(length_sq).astype(np.float32)
+        normals *= np.divide(1., lengths, out=np.zeros_like(lengths), where=valid)[:, None]
+        normals[~valid] = 0.
 
         return {
-            "source_indices": np.asarray(source_indices, dtype=np.int32),
+            "source_indices": source_indices,
             "flow": flow[source_indices] if flow is not None else None,
-            "vertices": np.asarray(h_verts, dtype=np.float32),
-            "normals": np.asarray(h_nrms, dtype=np.float32),
-            "uvs": np.asarray(h_uvs, dtype=np.float32) if uv_data is not None else None,
-            "faces": np.asarray(h_tris, dtype=np.int32),
-            "mat_indices": np.asarray(h_mats, dtype=np.int32),
+            "vertices": verts_w,
+            "normals": normals,
+            "uvs": loop_uvs[flat_loops[first]] if uv_data is not None else None,
+            "faces": tris,
+            "mat_indices": tri_mats,
             "uv_layer_name": uv_layer.name if uv_layer is not None else "",
         }
     finally:

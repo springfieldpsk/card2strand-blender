@@ -51,15 +51,15 @@ class CardMesh:
 
 def connected_components_from_faces(n_verts: int, faces: np.ndarray) -> tuple[int, np.ndarray]:
     """Find vertex connected components from triangle faces via iterative Union-Find."""
-    parent = np.arange(n_verts, dtype=np.int32)
-    rank = np.zeros(n_verts, dtype=np.int8)
+    parent = list(range(n_verts))
+    rank = [0] * n_verts
 
     def _find(x: int) -> int:
         root = x
         while parent[root] != root:
-            root = int(parent[root])
+            root = parent[root]
         while parent[x] != root:
-            nxt = int(parent[x])
+            nxt = parent[x]
             parent[x] = root
             x = nxt
         return root
@@ -77,20 +77,14 @@ def connected_components_from_faces(n_verts: int, faces: np.ndarray) -> tuple[in
             parent[rb] = ra
             rank[ra] += 1
 
-    f_int = np.asarray(faces, dtype=np.int32)
-    for row in f_int:
-        a, b, c = int(row[0]), int(row[1]), int(row[2])
-        _union(a, b)
-        _union(b, c)
+    faces_list = np.asarray(faces, dtype=np.int32).tolist()
+    for row in faces_list:
+        _union(row[0], row[1])
+        _union(row[1], row[2])
 
-    roots = np.empty(n_verts, dtype=np.int32)
-    for i in range(n_verts):
-        roots[i] = _find(i)
-
-    _, labels = np.unique(roots, return_inverse=True)
-    labels_i32 = labels.astype(np.int32)
-    n_comp = int(labels_i32.max()) + 1 if n_verts > 0 else 0
-    return n_comp, labels_i32
+    roots = np.asarray([_find(i) for i in range(n_verts)], dtype=np.int32)
+    components, labels = np.unique(roots, return_inverse=True)
+    return len(components), labels.astype(np.int32)
 
 
 def compute_angle_weighted_normals(
@@ -394,6 +388,40 @@ class TriangleMeshQuery:
         return uv_out.astype(np.float32)
 
 
+def _seam_neighbors(q_pos: np.ndarray, labels: np.ndarray) -> dict[int, dict[int, int]]:
+    """Count each vertex once per other island at its quantized position."""
+    order = np.lexsort((q_pos[:, 2], q_pos[:, 1], q_pos[:, 0]))
+    positions = q_pos[order]
+    islands = labels[order]
+    changed = np.any(positions[1:] != positions[:-1], axis=1)
+    shared = ~changed & (islands[1:] != islands[:-1])
+    if not shared.any():
+        return {}
+
+    # A position spans islands iff at least one adjacent label changes there.
+    groups = np.empty(len(order), np.intp)
+    groups[0] = 0
+    np.cumsum(changed, out=groups[1:])
+    is_seam = np.zeros(groups[-1] + 1, bool)
+    is_seam[groups[1:][shared]] = True
+    group_by_vertex = np.empty_like(groups)
+    group_by_vertex[order] = groups
+    seam = np.flatnonzero(is_seam[group_by_vertex])
+
+    # Preserve vertex order and asymmetric counts when one side has duplicates.
+    seam_groups = group_by_vertex[seam].tolist()
+    seam_labels = labels[seam].tolist()
+    members: dict[int, set[int]] = defaultdict(set)
+    for group, cid in zip(seam_groups, seam_labels):
+        members[group].add(cid)
+    neighbors = defaultdict(lambda: defaultdict(int))
+    for group, cid in zip(seam_groups, seam_labels):
+        for other in members[group]:
+            if other != cid:
+                neighbors[cid][other] += 1
+    return neighbors
+
+
 def classify_hair_islands(
     verts: np.ndarray,
     faces: np.ndarray,
@@ -417,7 +445,7 @@ def classify_hair_islands(
 
     Faithfully implements the Phase 0/1 anime hair-card decomposition:
       - Connected components on UV-split topology preserve crisp UV island boundaries.
-      - Quantized 3D position hashing pairs front outer shells with stitched inner back-shells.
+      - Quantized 3D positions pair front outer shells with stitched inner back-shells.
       - Outer shell filtering avoids double generation and inverted inside-out strands while
         measuring true artist-sculpted lock thickness from outer-to-inner shell distance.
     """
@@ -439,28 +467,25 @@ def classify_hair_islands(
     )
     hc = np.asarray(head_center, dtype=np.float64)
 
-    n_comp, lbl = connected_components_from_faces(nv, h_faces)
-    isl_tris: dict[int, list[int]] = defaultdict(list)
-    for fi, tri in enumerate(h_faces):
-        isl_tris[int(lbl[tri[0]])].append(fi)
+    _, lbl = connected_components_from_faces(nv, h_faces)
+    face_lbl = lbl[h_faces[:, 0]]
+    order = np.argsort(face_lbl, kind="stable")
+    uniq_isl, starts = np.unique(face_lbl[order], return_index=True)
+    face_groups = np.split(order, starts[1:])
 
     # Quantized seam vertex sharing across UV islands
     weld_scale = 1000.0 / max(seam_weld_mm, 1e-4)
     q_pos = np.round(h_verts * weld_scale).astype(np.int64)
-    pos_to_isl: dict[tuple[int, int, int], set[int]] = defaultdict(set)
-    for vi in range(nv):
-        pos_to_isl[(int(q_pos[vi, 0]), int(q_pos[vi, 1]), int(q_pos[vi, 2]))].add(int(lbl[vi]))
+    neighbors = _seam_neighbors(q_pos, lbl)
 
     islands: dict[int, dict[str, Any]] = {}
-    for cid, fl in isl_tris.items():
+    # Visit islands by first face, preserving seam-cluster tie breaking.
+    for group in np.argsort(order[starts]):
+        cid = int(uniq_isl[group])
+        fl = face_groups[group]
         cf = h_faces[fl]
         vs = np.unique(cf)
-        lv_map = {int(v): i for i, v in enumerate(vs)}
-        cf_local = np.empty_like(cf, dtype=np.int32)
-        for ri in range(len(cf)):
-            cf_local[ri, 0] = lv_map[int(cf[ri, 0])]
-            cf_local[ri, 1] = lv_map[int(cf[ri, 1])]
-            cf_local[ri, 2] = lv_map[int(cf[ri, 2])]
+        cf_local = np.searchsorted(vs, cf).astype(np.int32)
 
         p = h_verts[vs]
         n = h_nrms[vs]
@@ -479,12 +504,7 @@ def classify_hair_islands(
         ext = np.sqrt(np.maximum(ev, 0.0)) * 3.464
         length_m, width_m = float(ext[2]), float(ext[1])
 
-        nbrs: dict[int, int] = defaultdict(int)
-        for v in vs:
-            key = (int(q_pos[v, 0]), int(q_pos[v, 1]), int(q_pos[v, 2]))
-            for o in pos_to_isl[key]:
-                if o != cid:
-                    nbrs[o] += 1
+        nbrs = neighbors.get(cid, {})
 
         boundary_size = 0
         if require_paired_boundary and nbrs:
@@ -507,7 +527,7 @@ def classify_hair_islands(
             "vertices": p.astype(np.float32),
             "normals": n.astype(np.float32),
             "uvs": u.astype(np.float32) if u is not None else None,
-            "faces": cf_local.astype(np.int32),
+            "faces": cf_local,
         }
 
     # Build seam-paired clusters

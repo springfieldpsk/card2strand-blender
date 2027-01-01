@@ -1,9 +1,9 @@
-"""Bind-time head and garment envelopes. No runtime Python or normal-sign test."""
+"""Bind-time head and garment envelopes. No runtime Python."""
 import numpy as np
 from mathutils.bvhtree import BVHTree
 
 from ..core.geometry import _barycentric_weights_batch, compute_angle_weighted_normals
-from ..core.guides import clear_surface, detour, drape_surface, restore_length
+from ..core.guides import clear_surface, detour, drape_surface, limit_bends, restore_length
 from .mesh_extract import extract_simple_mesh_world
 
 
@@ -30,9 +30,49 @@ class Envelope:
         self.face_nrm = self.vert_nrm = None
         self.lo, self.hi = v.min(0), v.max(0)
         self.tree = BVHTree.FromPolygons(v.tolist(), tris.tolist(), all_triangles=True)
+        self._occupied = None
 
-    def surface_normals(self, points) -> np.ndarray:
-        """Nearest face normals, using angle-weighted pseudonormals at seams."""
+    def _near_surface(self, points):
+        """Conservative broad phase for many short segments inside a large AABB.
+
+        Mark triangle boxes plus one cell of padding using a difference array.
+        An empty cell rules out contact anywhere within one pitch of the query.
+        """
+        if self._occupied is None:
+            self._pitch = max(float((self.hi-self.lo).max()) / 128, 1.e-6)
+            shape = np.floor((self.hi-self.lo) / self._pitch).astype(int) + 1
+            grid = np.zeros(shape+1, np.int32)
+            cells = np.floor((self.vertices-self.lo) / self._pitch).astype(int)[self.triangles]
+            lo = np.maximum(cells.min(1)-1, 0)
+            hi = np.minimum(cells.max(1)+2, shape)
+            for corner in range(8):
+                idx = tuple((hi if corner & (1 << i) else lo)[:, i] for i in range(3))
+                np.add.at(grid, idx, (-1)**corner.bit_count())
+            for axis in range(3):
+                grid.cumsum(axis=axis, out=grid)
+            self._occupied = grid[:-1, :-1, :-1] > 0
+        cell = np.floor((points-self.lo) / self._pitch).astype(np.int32)
+        np.clip(cell, 0, np.array(self._occupied.shape)-1, out=cell)
+        return self._occupied[tuple(np.moveaxis(cell, -1, 0))]
+
+    def surface_normals(self, points, mask=None, *, nearest=None) -> np.ndarray:
+        """Angle-weighted normals at seams. Optionally save queried hit positions."""
+        if mask is not None and not mask.all():
+            # Continue the nearest active normal along each strand, never
+            # across adjacent strands. Unqueried strands keep zero normals.
+            result = np.zeros(points.shape, np.float32)
+            if not mask.any():
+                return result
+            selected = points[mask]
+            hits = selected.copy() if nearest is not None else None
+            result[mask] = self.surface_normals(selected, nearest=hits)
+            if nearest is not None:
+                nearest[mask] = hits
+            j = np.arange(points.shape[1])
+            left = np.maximum.accumulate(np.where(mask, j, -len(j)), axis=1)
+            right = np.minimum.accumulate(np.where(mask, j, 2*len(j))[:, ::-1], axis=1)[:, ::-1]
+            index = np.where(j-left <= right-j, left, right).clip(0, len(j)-1)
+            return result[np.arange(len(points))[:, None], index]
         if self.face_nrm is None:
             self.face_nrm, self.vert_nrm = compute_angle_weighted_normals(self.vertices, self.triangles)
         query = points.reshape(-1, 3)
@@ -40,17 +80,16 @@ class Envelope:
         find = self.tree.find_nearest
         for start in range(0, len(query), 16384):
             chunk = query[start:start+16384]
-            closest = np.empty(chunk.shape, float)
-            faces = np.full(len(chunk), -1, np.int32)
-            for i, pt in enumerate(chunk.tolist()):
-                hit = find(pt)
-                if hit is not None and hit[2] is not None:
-                    closest[i], faces[i] = hit[0], hit[2]
-            rows = np.flatnonzero(faces >= 0)
-            ids = faces[rows]
+            hits = [(i, hit[2], tuple(hit[0])) for i, pt in enumerate(chunk.tolist())
+                    if (hit := find(pt)) is not None and hit[2] is not None]
+            if not hits:
+                continue
+            rows, ids, closest = map(np.asarray, zip(*hits))
+            if nearest is not None:
+                nearest.reshape(-1, 3)[start+rows] = closest
             tri = self.triangles[ids]
             a, b, c = self.vertices[tri].astype(float).transpose(1, 0, 2)
-            weights = np.column_stack(_barycentric_weights_batch(closest[rows], a, b, c))
+            weights = np.column_stack(_barycentric_weights_batch(closest, a, b, c))
             normals = self.face_nrm[ids]
             edge = weights.min(1) <= 1.e-4
             smooth = (weights[edge, :, None]*self.vert_nrm[tri[edge]]).sum(1)
@@ -73,31 +112,51 @@ class Envelope:
 
     def crossings(self, paths, epsilon=0.):
         """One flag per strand. Chunk the broad phase for large grooms."""
-        flags = np.zeros(len(paths), bool)
-        for start in range(0, len(paths), 4096):
-            chunk = paths[start:start+4096]
-            a, b = chunk[:, :-1], chunk[:, 1:]
-            possible = ((np.minimum(a, b) <= self.hi) & (np.maximum(a, b) >= self.lo)).all(2)
-            i, j = np.nonzero(possible)
-            delta = b[i, j] - a[i, j]
-            lengths = np.linalg.norm(delta, axis=1)
-            directions = delta / np.maximum(lengths[:, None], 1.e-12) if epsilon else delta
-            for row, origin, vector, length in zip(i+start, a[i, j].tolist(), directions.tolist(), lengths.tolist()):
-                if flags[row] or length <= epsilon:
-                    continue
-                hit = self.tree.ray_cast(origin, vector, length)[3]
-                if hit is not None and (not epsilon or epsilon < hit < length-epsilon):
-                    flags[row] = True
-        return flags
+        return self.grazing(paths, epsilon=epsilon)
+
+    def _mark_crossings(self, chunk, active, flags, epsilon):
+        paths = chunk if len(active) == len(chunk) else chunk[active]
+        a, b = paths[:, :-1], paths[:, 1:]
+        possible = ((np.minimum(a, b) <= self.hi) & (np.maximum(a, b) >= self.lo)).all(2)
+        i, j = np.nonzero(possible)
+        origins = a[i, j]
+        delta = b[i, j] - origins
+        if len(i) > 4096:
+            near = self._near_surface(origins + .5*delta)
+            near |= (np.abs(delta) > 2*self._pitch).any(1)
+            i, origins, delta = i[near], origins[near], delta[near]
+        lengths = np.linalg.norm(delta, axis=1)
+        directions = delta / np.maximum(lengths[:, None], 1.e-12) if epsilon else delta
+        for row, origin, vector, length in zip(active[i], origins.tolist(), directions.tolist(), lengths.tolist()):
+            if flags[row] or length <= epsilon:
+                continue
+            hit = self.tree.ray_cast(origin, vector, length)[3]
+            if hit is not None and (not epsilon or epsilon < hit < length-epsilon):
+                flags[row] = True
 
     def grazing(self, paths, radii=None, margin=0.0, epsilon=0.0) -> np.ndarray:
         """Flag centreline crossings and radius overlaps at knots or midpoints."""
-        flags = self.crossings(paths, epsilon=epsilon)
-        if radii is None:
+        flags = np.zeros(len(paths), bool)
+        if not len(paths) or paths.shape[1] == 0:
             return flags
 
         for start in range(0, len(paths), 4096):
-            rows = np.flatnonzero(~flags[start:start+4096]) + start
+            chunk = paths[start:start+4096]
+            hits = flags[start:start+4096]
+            # Contiguous knot slices let NumPy reduce across all strands at once.
+            knots = np.ascontiguousarray(chunk.swapaxes(0, 1))
+            # A non-finite knot must not hide valid segments elsewhere on a strand.
+            s_lo, s_hi = np.fmin.reduce(knots, axis=0), np.fmax.reduce(knots, axis=0)
+            active = np.flatnonzero(((s_lo <= self.hi) & (s_hi >= self.lo)).all(1))
+            if len(active):
+                self._mark_crossings(chunk, active, hits, epsilon)
+            if radii is None:
+                continue
+
+            # Midpoint radii cannot exceed the largest knot radius on a strand.
+            pad = np.fmax.reduce(radii[start:start+4096], axis=1, keepdims=True) + margin
+            nearby = ((s_lo <= self.hi + pad) & (s_hi >= self.lo - pad)).all(1)
+            rows = np.flatnonzero(nearby & ~hits) + start
             if not len(rows):
                 continue
             for samples, dist in _radius_samples(paths[rows], radii[rows], margin):
@@ -105,6 +164,9 @@ class Envelope:
                 possible = ((samples >= self.lo - pad) & (samples <= self.hi + pad)).all(2)
                 possible &= ~flags[rows, None] & (dist >= 0.)
                 i, j = np.nonzero(possible)
+                if len(i) > 4096:
+                    near = self._near_surface(samples[i, j]) | (dist[i, j] > self._pitch)
+                    i, j = i[near], j[near]
                 for row, pt, limit in zip(rows[i], samples[i, j].tolist(), dist[i, j].tolist()):
                     if not flags[row] and self.tree.find_nearest(pt, limit)[3] is not None:
                         flags[row] = True
@@ -113,21 +175,30 @@ class Envelope:
     def nearest_escape(self, points, radii, margin=0.0) -> np.ndarray:
         """Return [K, 3] unit directions away from each curve's deepest overlap.
 
-        A crossing can fall between radius samples, so use the least clear
-        sample even then. At exact contact use the triangle normal.
+        Only query samples that can touch the collider. At exact contact
+        use the triangle normal.
         """
         directions = np.zeros((len(points), 3), dtype=np.float64)
-        if not len(points):
+        if not len(points) or not points.shape[1]:
             return directions
         worst = np.full(len(points), -np.inf)
+        find = self.tree.find_nearest
         for samples, limits in _radius_samples(points, radii, margin):
-            for row, (curve, thresholds) in enumerate(zip(samples, limits)):
-                for pt, limit in zip(curve, thresholds):
-                    location, normal, _, distance = self.tree.find_nearest(pt)
-                    if distance is None or limit - distance <= worst[row]:
-                        continue
-                    worst[row] = limit - distance
-                    directions[row] = pt - location if distance > 0. else normal
+            pad = limits[..., None]
+            i, j = np.nonzero(((samples >= self.lo-pad) & (samples <= self.hi+pad)).all(2))
+            for row, pt, limit in zip(i.tolist(), samples[i, j].tolist(), limits[i, j].tolist()):
+                location, normal, _, distance = find(pt)
+                if distance is None or limit - distance <= worst[row]:
+                    continue
+                worst[row] = limit - distance
+                directions[row] = np.subtract(pt, location) if distance > 0. else normal
+        # A segment can cross a thin panel between all sampled locations.
+        mid = points.shape[1] // 2
+        for row in np.flatnonzero(worst == -np.inf):
+            pt = .5 * (points[row, mid] + points[row, (points.shape[1]-1)//2])
+            location, normal, _, distance = find(pt)
+            if distance is not None:
+                directions[row] = pt - location if distance > 0. else normal
         lengths = np.linalg.norm(directions, axis=1, keepdims=True)
         np.divide(directions, lengths, out=directions, where=lengths > 0.)
         return directions
@@ -253,6 +324,92 @@ def intersection_report(settings, positions, main, braid=None):
     return " | ".join(f"{name} " + " / ".join(map(str, row)) for name, row in counts.items())
 
 
+def _face_contacts(face, q, clearance, radius, step, crossing):
+    """Measure signed depth along an outward normal, even on a thin shell."""
+    nearest = q.copy()
+    normal = face.surface_normals(q, nearest=nearest)
+    radial = q - [0., 0., .25*radius]
+    radial /= np.maximum(np.linalg.norm(radial, axis=1, keepdims=True), 1.e-12)
+    outward = (normal * radial).sum(1) > 0.
+    direction = np.where(outward[:, None], normal, radial)
+    needed = clearance - ((q-nearest)*direction).sum(1)
+
+    # On the inner wall, the nearest point says nothing about the thickness
+    # still to traverse. Measure the outer skin from outside the bounding box.
+    back = np.flatnonzero(~outward)
+    if len(back):
+        reach = np.linalg.norm(face.hi-face.lo) + step
+        origins = q[back] + reach*radial[back]
+        cast = face.tree.ray_cast
+        for row, origin, ray in zip(back, origins.tolist(), (-radial[back]).tolist()):
+            distance = cast(origin, ray, reach)[3]
+            if distance is not None:
+                needed[row] = clearance[row] + reach - distance
+            else:
+                needed[row] = clearance[row] - np.linalg.norm(q[row]-nearest[row])
+
+    # An off-centre hit may have a midpoint normal nearly parallel to the
+    # segment. Slide both endpoints radially past it instead.
+    if crossing is not None:
+        missed = crossing & (needed < step)
+        direction[missed] = radial[missed]
+        needed[missed] = step
+    return direction, needed
+
+
+def _face_offset(face, paths, radii, radius, gap):
+    """Spread the strongest local contact at each knot along its lock."""
+    step = max(gap, .015*radius)
+    delta = np.zeros_like(paths)
+    depth = np.zeros(paths.shape[:2])
+    for mid, (samples, limits) in enumerate(_radius_samples(paths, radii, gap)):
+        pad = limits[..., None]
+        near = ((samples >= face.lo-pad) & (samples <= face.hi+pad)).all(2)
+        if mid:
+            # A thin surface can fall between all three samples. Test the
+            # complete segment and give both endpoints a minimum escape step.
+            a, b = paths[:, :-1], paths[:, 1:]
+            i, j = np.nonzero(((np.minimum(a, b) <= face.hi) &
+                               (np.maximum(a, b) >= face.lo)).all(2))
+            crossing = np.zeros_like(near)
+            crossing[i, j] = face.crossings(np.stack((a[i, j], b[i, j]), axis=1))
+            near |= crossing
+        else:
+            near[:, 0] = False
+        i, j = np.nonzero(near)
+        if not len(i):
+            continue
+        direction, needed = _face_contacts(face, samples[i, j], limits[i, j], radius, step,
+                                           crossing[i, j] if mid else None)
+        for k in (j, j+1) if mid else (j,):
+            use = needed > depth[i, k]
+            depth[i[use], k[use]] = needed[use]
+            delta[i[use], k[use]] = needed[use, None]*direction[use]
+
+    lock = np.clip(np.arange(paths.shape[1])/3., 0., 1.)
+    delta[:, 0] = 0.
+    for _ in range(3):
+        delta[:, 1:-1] = .25*(delta[:, :-2] + 2*delta[:, 1:-1] + delta[:, 2:])
+    return delta * lock[None, :, None]
+
+
+def _clear_face(result, radii, radius, gap, face, idx):
+    """Retry only unresolved strands, keeping the original arc and bind root."""
+    original = result[idx]
+    for _ in range(6):
+        paths = result[idx]
+        pushed = paths + _face_offset(face, paths, radii[idx], radius, gap)
+        candidate = restore_length(original, pushed)
+        if paths.shape[1] > 2:
+            candidate = limit_bends(original, candidate)
+        candidate[:, 0] = original[:, 0]
+        result[idx] = candidate
+        still = face.crossings(result[idx])
+        if not still.any():
+            break
+        idx, original = idx[still], original[still]
+
+
 def avoid(points, radii, radius, gap, face, clothing, height, *, shoulder_drape=0.):
     result = points.copy()
 
@@ -266,7 +423,7 @@ def avoid(points, radii, radius, gap, face, clothing, height, *, shoulder_drape=
                 steered = detour(paths, lookup, side, gap, radius, ceiling)
                 if shoulder_drape > 0.:
                     clear = drape_surface(steered, radii[mask], lookup, envelope.surface_normals,
-                                          side, gap, radius, strength=shoulder_drape)
+                                          side, gap, radius, strength=shoulder_drape, masked_normals=True)
                 else:
                     clear = clear_surface(steered, radii[mask], lookup, side, gap, radius)
                 paths = restore_length(paths, clear)
@@ -278,6 +435,9 @@ def avoid(points, radii, radius, gap, face, clothing, height, *, shoulder_drape=
         # Only the facial side. Do not project the nape through the skull.
         front = (points[:, :, 1].mean(1) < -.25*radius) & (points[:, -1, 1] < 0.)
         solve(front, face, -1)
+        residual = face.crossings(result)
+        if residual.any():
+            _clear_face(result, radii, radius, gap, face, np.flatnonzero(residual))
     if clothing:
         # Keep a lock on the same side along its entire length. Exclude the
         # headdress by height, even when it shares a mesh with a costume.

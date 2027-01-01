@@ -164,7 +164,8 @@ def _drape_deficit(points, radii, surface, sign, gap):
     return needed
 
 
-def drape_surface(points, radii, surface, normal_lookup, sign, gap, radius, strength=1.0):
+def drape_surface(points, radii, surface, normal_lookup, sign, gap, radius, strength=1.0,
+                  *, masked_normals=False):
     """Lift penetrating locks over a garment, keeping their bind roots fixed."""
     if strength <= 0.:
         return points.copy()
@@ -175,7 +176,19 @@ def drape_surface(points, radii, surface, normal_lookup, sign, gap, radius, stre
     p = points[hit]
     needed = needed[hit]
     # Orient before filtering so opposite windings on a lining cannot cancel.
-    n = np.array(normal_lookup(p), dtype=p.dtype, copy=True)
+    iterations = min(96, 2*points.shape[1])
+    if masked_normals and needed.size > 1024:
+        # The lift diffuses in both directions with width sqrt(iterations).
+        # Extending a contact normal all the way to the scalp can swing the
+        # shoulder by centimetres. Keep the significant part of that stencil.
+        reach = int(np.ceil(2.5 * np.sqrt(iterations)))
+        j = np.arange(p.shape[1])
+        counts = np.pad(np.cumsum(needed > 0., axis=1), ((0, 0), (1, 0)))
+        active = counts[:, np.minimum(j+reach+1, len(j))] > counts[:, np.maximum(j-reach, 0)]
+        normals = normal_lookup(p, mask=active)
+    else:
+        normals = normal_lookup(p)
+    n = np.array(normals, dtype=p.dtype, copy=True)
     n[n[..., 1]*sign < 0.] *= -1.
     for _ in range(5):
         # Reflect the stencil at the ends so a single noisy end normal
@@ -205,7 +218,7 @@ def drape_surface(points, radii, surface, normal_lookup, sign, gap, radius, stre
     lower *= np.divide(needed, closing, out=np.ones_like(needed), where=closing > needed)
 
     u = lower.copy()
-    for _ in range(min(96, 2*points.shape[1])):
+    for _ in range(iterations):
         u[:, 1:-1] = np.maximum(lower[:, 1:-1], .5*(u[:, :-2]+u[:, 2:]))
         u[:, -1] = np.maximum(lower[:, -1], u[:, -2]*.99)
     arc = np.cumsum(np.linalg.norm(np.diff(p, axis=1), axis=2), axis=1)
