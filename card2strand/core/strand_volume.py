@@ -31,7 +31,7 @@ class StrandVolume:
     flyaway_scale: float = 1.0
     head_radius: float = 0.105  # metres
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if type(self.bundle_size) is not int or not 2 <= self.bundle_size <= 1024:
             raise ValueError("Expected 2..1024 fibres per secondary lock")
         if type(self.seed) is not int or self.seed < 0:
@@ -56,16 +56,16 @@ class SecondaryLocks(NamedTuple):
     wisps: np.ndarray  # [curves]
 
 
-def _ease(x):
+def _ease(x: np.ndarray | float) -> np.ndarray:
     u = np.clip(x, 0.0, 1.0)
     return u * u * (3.0 - 2.0 * u)
 
 
-def _unit(x):
+def _unit(x: np.ndarray) -> np.ndarray:
     return x / np.maximum(np.linalg.norm(x, axis=-1, keepdims=True), 1.0e-9)
 
 
-def _sample(points, arc, u):
+def _sample(points: np.ndarray, arc: np.ndarray, u: np.ndarray) -> np.ndarray:
     # Search batched rows independently, keeping the last chord for extrapolation.
     i = np.arange(len(points))[:, None]
     stride = arc.shape[1]
@@ -75,12 +75,12 @@ def _sample(points, arc, u):
     return points[i, k] + t[..., None] * (points[i, k + 1] - points[i, k])
 
 
-def _branch(features, count):
+def _branch(features: np.ndarray, count: int) -> np.ndarray:
     """Bisect sorted IDs in path space. Two balanced Lloyd steps soften seams."""
     rows = np.arange(len(features))
     labels = np.zeros(len(rows), dtype=np.int32)
 
-    def split(ix, n, start):
+    def split(ix: np.ndarray, n: int, start: int) -> None:
         if n <= 1:
             labels[ix] = start
             return
@@ -100,7 +100,7 @@ def _branch(features, count):
     return labels
 
 
-def _frame(g):
+def _frame(g: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Carry each lock's outward axis along its smoothed guide by parallel transport."""
     tangent = _unit(np.gradient(g, axis=1))
     mid = round(g.shape[1] * 0.52)
@@ -108,7 +108,7 @@ def _frame(g):
     outward[:, 2] = np.maximum(outward[:, 2], 0.0)
     t = tangent[:, mid]
 
-    def flatten(q, axis):
+    def flatten(q: np.ndarray, axis: np.ndarray) -> np.ndarray:
         return q - (q * axis).sum(1, keepdims=True) * axis
 
     start = flatten(outward, t)
@@ -126,7 +126,12 @@ def _frame(g):
     return normal, np.cross(tangent, normal)
 
 
-def _volume(q, spec, layers, rng):
+def _volume(
+    q: np.ndarray,
+    spec: StrandVolume,
+    layers: np.ndarray,
+    rng: np.random.Generator,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     n, m, _ = q.shape
     ref_scale = spec.head_radius / 0.105
     arc = np.pad(np.linalg.norm(np.diff(q, axis=1), axis=2).cumsum(1), ((0, 0), (1, 0)))
@@ -156,7 +161,7 @@ def _volume(q, spec, layers, rng):
     tip = _ease((t - 0.57) / 0.43)
     enter = _ease((t - 0.07) / 0.36)
 
-    def varied(index, dims):
+    def varied(index: np.ndarray, dims: int) -> list[np.ndarray]:
         return [x[:, None] for x in rng.uniform(-1.0, 1.0, size=(dims, index.max() + 1))[:, index]]
 
     p, angle, hue, turn, lift = varied(parent[labels], 5)
@@ -219,7 +224,12 @@ def _volume(q, spec, layers, rng):
 
 
 def volume_offsets(
-    points, spec: StrandVolume, *, layers=None, curve_ids=None, protection=None
+    points: np.ndarray,
+    spec: StrandVolume,
+    *,
+    layers: np.ndarray | None = None,
+    curve_ids: np.ndarray | None = None,
+    protection: np.ndarray | None = None,
 ) -> SecondaryLocks:
     """Bind a volumetric groom without changing roots, order or topology.
 
@@ -269,7 +279,13 @@ def volume_offsets(
     return SecondaryLocks(delta * 0.001, 1.0 + mask * (width - 1.0), 1.0 + mask * (tone - 1.0), labels, loose)
 
 
-def project_volume(delta, normal, side, tangent, maximum):
+def project_volume(
+    delta: np.ndarray,
+    normal: np.ndarray,
+    side: np.ndarray,
+    tangent: np.ndarray,
+    maximum: float,
+) -> np.ndarray:
     """Express XYZ offsets in the Surface Follow basis (unit N, B=N×T, T).
 
     N and T need not be perpendicular. Bound the worst-case shift even if
@@ -277,7 +293,7 @@ def project_volume(delta, normal, side, tangent, maximum):
     kinks at adjacent samples. Fade ill-conditioned directions to zero.
     """
 
-    def dot(a, b):
+    def dot(a: np.ndarray, b: np.ndarray) -> np.ndarray:
         return np.einsum("...k,...k->...", a, b)
 
     if not 0 < maximum < np.inf:

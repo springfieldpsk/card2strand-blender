@@ -7,15 +7,39 @@ triangle, including on cards with fewer rows than requested hair points.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from .islands import CardMesh
+
+
+class _TraceMesh(NamedTuple):
+    vertices: np.ndarray
+    card_lo: np.ndarray
+    card_hi: np.ndarray
+    card_span: np.ndarray
+    field: np.ndarray
+    uv: np.ndarray | None
+    source: np.ndarray
+    island_ids: np.ndarray
+    lower: np.ndarray
+    upper: np.ndarray
+    probability: np.ndarray
+    faces: list[list[int]]
+    values: list[float]
+    stride: int
+    across: dict[int, tuple[int, int]]
+    axes: dict[str, int]
 
 
 class NoOpenPaths(ValueError):
     """No usable paths in a region. Its density can be redistributed."""
 
 
-def _field(card, axis):
+def _field(card: CardMesh, axis: str) -> tuple[np.ndarray, str]:
     if card.flow is not None:
         return card.flow, "Attribute"
     if card.uvs is None:
@@ -32,7 +56,7 @@ def _field(card, axis):
     return card.uvs[:, index], "UV"[index]
 
 
-def _manifold_edges(faces, stride):
+def _manifold_edges(faces: list[list[int]], stride: int) -> dict[int, tuple[int, int]]:
     """Map each two-sided edge to its opposite vertices in face order."""
     adjacent = defaultdict(list)
     for a, b, c in faces:
@@ -42,7 +66,13 @@ def _manifold_edges(faces, stride):
     return {key: (v[0], v[1]) for key, v in adjacent.items() if len(v) == 2}
 
 
-def _trace(face, h, values, across, stride):
+def _trace(
+    face: list[int],
+    h: float,
+    values: list[float],
+    across: dict[int, tuple[int, int]],
+    stride: int,
+) -> list[tuple[int, int]] | None:
     """Cross only manifold edges, ordering each intersection low to high."""
     a, b, c = face
     for _ in range(3):
@@ -52,7 +82,7 @@ def _trace(face, h, values, across, stride):
     else:
         return None
 
-    def walk(i, j, k):
+    def walk(i: int, j: int, k: int) -> list[tuple[int, int]] | None:
         half = []
         across_get = across.get
         for _ in range(1024):
@@ -80,7 +110,16 @@ def _trace(face, h, values, across, stride):
     return first[::-1] + [(a, b)] + second
 
 
-def _resample(paths, heights, field, vertices, center, steps, min_length, reverse):
+def _resample(
+    paths: list[list[tuple[int, int]]],
+    heights: list[float],
+    field: np.ndarray,
+    vertices: np.ndarray,
+    center: np.ndarray,
+    steps: int,
+    min_length: float,
+    reverse: bool,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     sizes = np.array([len(p) for p in paths])
     ends = sizes.cumsum() - 1
     starts = ends + 1 - sizes
@@ -139,12 +178,12 @@ def _resample(paths, heights, field, vertices, center, steps, min_length, revers
     return valid, points[valid], a, b, c, edge_t, wc
 
 
-def trace_isolines(cards, center, *, count, steps, seed, min_length, axis="AUTO", reverse=False,
-                   face_weights=None, guard_radius=0., root_floor=-.05, root_filter=None):
-    """Return exact evaluated vertex indices, UVs and point positions in metres."""
-    if count < 1 or steps < 6 or not cards:
-        raise ValueError("Next Gen requires hair cards and at least 6 points per strand.")
-    rng = np.random.default_rng(seed)
+def _prepare_trace_mesh(
+    cards: Sequence[CardMesh],
+    axis: str,
+    face_weights: np.ndarray | None,
+) -> _TraceMesh:
+    """Concatenate traceable card arrays, sampling probabilities and edge adjacency."""
     fields, faces, points, indices, uvs, islands, sampling = [], [], [], [], [], [], []
     bounds = []
     axes: Counter[str] = Counter()
@@ -193,36 +232,138 @@ def trace_isolines(cards, center, *, count, steps, seed, min_length, axis="AUTO"
     if not np.isfinite(area).all() or area.sum() <= 0.:
         raise NoOpenPaths("No traceable triangles. Check the card geometry and UV map.")
     probability = area / area.sum()
-    faces = triangles.tolist()
+    face_list = triangles.tolist()
     values = field.tolist()
     stride = len(vertices)
-    across = _manifold_edges(faces, stride)
+    across = _manifold_edges(face_list, stride)
+    return _TraceMesh(
+        vertices=vertices,
+        card_lo=card_lo,
+        card_hi=card_hi,
+        card_span=card_span,
+        field=field,
+        uv=uv,
+        source=source,
+        island_ids=island_ids,
+        lower=lower,
+        upper=upper,
+        probability=probability,
+        faces=face_list,
+        values=values,
+        stride=stride,
+        across=across,
+        axes=dict(axes),
+    )
 
-    chunks = defaultdict(list)
+
+def _sample_trace_levels(
+    rng: np.random.Generator,
+    chosen: np.ndarray,
+    mesh: _TraceMesh,
+) -> np.ndarray:
+    """Draw stratified isoline heights while preserving exact RNG draw order."""
+    size = len(chosen)
+    raw = rng.uniform(mesh.lower[chosen], mesh.upper[chosen])
+    # Only strips narrower than one atlas interval need a local grid.
+    narrow = mesh.card_span[chosen] < .0625
+    peaks = np.where(narrow, 4., 16.)
+    span = np.where(narrow, mesh.card_span[chosen], 1.)
+    base = np.where(narrow, mesh.card_lo[chosen], 0.)
+    u = (raw - base) / np.maximum(span, 1e-9)
+    peak_u = np.rint(u * peaks) / peaks
+    h_u = np.where(rng.random(size) < .64, peak_u + rng.normal(0., .14 / peaks, size), u)
+    h = base + h_u * span
+    pad = np.minimum(1e-6, .25 * (mesh.upper[chosen] - mesh.lower[chosen]))
+    # A peak may lie beyond a narrow UV sliver. Do not pile all those
+    # samples onto one vertex or edge of the atlas.
+    h = np.where((h <= mesh.lower[chosen]) | (h >= mesh.upper[chosen]), raw, h)
+    return np.clip(h, mesh.lower[chosen] + pad, mesh.upper[chosen] - pad)
+
+
+def _filter_trace_batch(
+    valid: np.ndarray,
+    pos: np.ndarray,
+    a: np.ndarray,
+    b: np.ndarray,
+    c: np.ndarray,
+    s: np.ndarray,
+    t: np.ndarray,
+    guard_radius: float,
+    root_floor: float,
+    root_filter: Callable[[np.ndarray], np.ndarray] | None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Apply optional guard-radius and root-predicate filters to a resampled batch."""
+    if guard_radius and len(pos):
+        # Reject paths clipped at a UV side edge, and transverse traces
+        # starting far down the shaft. Preserve the full range of bangs.
+        delta = pos[:, 0] - pos[:, -1]
+        keep = ((np.linalg.norm(delta, axis=1) >= .38 * guard_radius)
+                & (pos[:, :, 2].max(1) >= root_floor * guard_radius))
+        valid[valid] = keep
+        pos, a, b, c, s, t = (value[keep] for value in (pos, a, b, c, s, t))
+    if root_filter is not None and len(pos):
+        keep = root_filter(pos)
+        valid[valid] = keep
+        pos, a, b, c, s, t = (value[keep] for value in (pos, a, b, c, s, t))
+    return valid, pos, a, b, c, s, t
+
+
+def _append_trace_chunk(
+    chunks: dict[str, list[np.ndarray]],
+    mesh: _TraceMesh,
+    origins: list[int],
+    valid: np.ndarray,
+    pos: np.ndarray,
+    a: np.ndarray,
+    b: np.ndarray,
+    c: np.ndarray,
+    s: np.ndarray,
+    t: np.ndarray,
+) -> None:
+    """Append one accepted batch of traced strands and interpolated attributes."""
+    chunks["card_ids"].append(mesh.island_ids[np.asarray(origins)[valid]])
+    chunks["positions"].append(pos.astype(np.float32))
+    for name, idx in (("edge_a", a), ("edge_b", b), ("face_c", c)):
+        chunks[name].append(mesh.source[idx])
+    chunks["edge_t"].append(s.astype(np.float32))
+    chunks["face_t"].append(t.astype(np.float32))
+    if mesh.uv is not None:
+        edge = mesh.uv[a] + s[..., None] * (mesh.uv[b] - mesh.uv[a])
+        chunks["strand_uvs"].append((edge + t[..., None] * (mesh.uv[c] - edge)).astype(np.float32))
+
+
+def trace_isolines(
+    cards: Sequence[CardMesh],
+    center: np.ndarray,
+    *,
+    count: int,
+    steps: int,
+    seed: int,
+    min_length: float,
+    axis: str = "AUTO",
+    reverse: bool = False,
+    face_weights: np.ndarray | None = None,
+    guard_radius: float = 0.,
+    root_floor: float = -.05,
+    root_filter: Callable[[np.ndarray], np.ndarray] | None = None,
+) -> dict[str, Any]:
+    """Return exact evaluated vertex indices, UVs and point positions in metres."""
+    if count < 1 or steps < 6 or not cards:
+        raise ValueError("Next Gen requires hair cards and at least 6 points per strand.")
+    rng = np.random.default_rng(seed)
+    mesh = _prepare_trace_mesh(cards, axis, face_weights)
+
+    chunks: dict[str, list[np.ndarray]] = defaultdict(list)
     found = attempts = 0
     budget = max(1024, 10 * count)
     while found < count and attempts < budget:
         size = min(2048, max(128, count - found), budget - attempts)
-        chosen = rng.choice(len(faces), size, p=probability)
+        chosen = rng.choice(len(mesh.faces), size, p=mesh.probability)
         attempts += size
-        raw = rng.uniform(lower[chosen], upper[chosen])
-        # Only strips narrower than one atlas interval need a local grid.
-        narrow = card_span[chosen] < .0625
-        peaks = np.where(narrow, 4., 16.)
-        span = np.where(narrow, card_span[chosen], 1.)
-        base = np.where(narrow, card_lo[chosen], 0.)
-        u = (raw - base) / np.maximum(span, 1e-9)
-        peak_u = np.rint(u * peaks) / peaks
-        h_u = np.where(rng.random(size) < .64, peak_u + rng.normal(0., .14 / peaks, size), u)
-        h = base + h_u * span
-        pad = np.minimum(1e-6, .25 * (upper[chosen] - lower[chosen]))
-        # A peak may lie beyond a narrow UV sliver. Do not pile all those
-        # samples onto one vertex or edge of the atlas.
-        h = np.where((h <= lower[chosen]) | (h >= upper[chosen]), raw, h)
-        h = np.clip(h, lower[chosen] + pad, upper[chosen] - pad)
+        h = _sample_trace_levels(rng, chosen, mesh)
         paths, heights, origins = [], [], []
         for face_id, level in zip(chosen.tolist(), h.tolist()):
-            path = _trace(faces[face_id], level, values, across, stride)
+            path = _trace(mesh.faces[face_id], level, mesh.values, mesh.across, mesh.stride)
             if path:
                 paths.append(path)
                 heights.append(level)
@@ -232,37 +373,19 @@ def trace_isolines(cards, center, *, count, steps, seed, min_length, axis="AUTO"
                 break
             continue
         valid, pos, a, b, c, s, t = _resample(
-            paths, heights, field, vertices, center, steps, min_length, reverse)
-        if guard_radius and len(pos):
-            # Reject paths clipped at a UV side edge, and transverse traces
-            # starting far down the shaft. Preserve the full range of bangs.
-            delta = pos[:, 0] - pos[:, -1]
-            keep = ((np.linalg.norm(delta, axis=1) >= .38 * guard_radius)
-                    & (pos[:, :, 2].max(1) >= root_floor * guard_radius))
-            valid[valid] = keep
-            pos, a, b, c, s, t = (value[keep] for value in (pos, a, b, c, s, t))
-        if root_filter is not None and len(pos):
-            keep = root_filter(pos)
-            valid[valid] = keep
-            pos, a, b, c, s, t = (value[keep] for value in (pos, a, b, c, s, t))
+            paths, heights, mesh.field, mesh.vertices, center, steps, min_length, reverse)
+        valid, pos, a, b, c, s, t = _filter_trace_batch(
+            valid, pos, a, b, c, s, t, guard_radius, root_floor, root_filter)
         if not len(pos):
             if not found and attempts >= 4096:
                 break
             continue
-        chunks["card_ids"].append(island_ids[np.asarray(origins)[valid]])
-        chunks["positions"].append(pos.astype(np.float32))
-        for name, idx in (("edge_a", a), ("edge_b", b), ("face_c", c)):
-            chunks[name].append(source[idx])
-        chunks["edge_t"].append(s.astype(np.float32))
-        chunks["face_t"].append(t.astype(np.float32))
-        if uv is not None:
-            edge = uv[a] + s[..., None] * (uv[b] - uv[a])
-            chunks["strand_uvs"].append((edge + t[..., None] * (uv[c] - edge)).astype(np.float32))
+        _append_trace_chunk(chunks, mesh, origins, valid, pos, a, b, c, s, t)
         found += len(pos)
 
     if found < count:
         raise NoOpenPaths(f"Traced {found}/{count} open strands. Check flow direction, lower Min Lock "
                          "Length or switch to Classic for closed/irregular cards.")
-    result: dict[str, object] = {name: np.concatenate(parts)[:count] for name, parts in chunks.items()}
-    result["axes"] = dict(axes)
+    result: dict[str, Any] = {name: np.concatenate(parts)[:count] for name, parts in chunks.items()}
+    result["axes"] = dict(mesh.axes)
     return result

@@ -5,10 +5,16 @@ generator's local coordinates are X right, -Y forward, Z up.
 """
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
+from typing import TYPE_CHECKING, Any
+
 import numpy as np
 
+if TYPE_CHECKING:
+    from .regions import Layout
 
-def frame(vertices):
+
+def frame(vertices: np.ndarray) -> np.ndarray:
     """Right-handed basis at a spread-out triangle of upper scalp samples."""
     a, b, c = np.asarray(vertices, float)
     x = b - a
@@ -20,7 +26,7 @@ def frame(vertices):
     return np.stack([x, np.cross(z, x), z])
 
 
-def _supports(layout):
+def _supports(layout: Layout) -> tuple[np.ndarray, np.ndarray]:
     targets = ((-.68, -.23, .99), (.68, -.23, .99), (0, .66, 1.02))
     # Keep the rigid frame on one skinning island whenever it spans the crown.
     for card in sorted(layout.cap, key=lambda c: (-len(c.vertices), c.island_id)):
@@ -31,6 +37,8 @@ def _supports(layout):
         anchors = np.argmin(distance, axis=0)
         if np.any(distance[anchors, np.arange(3)] > .85**2):
             continue
+        if card.source_indices is None:
+            raise ValueError("Crown support requires source vertex indices.")
         ids = card.source_indices[anchors]
         tri = card.vertices[anchors]
         if (len(set(ids)) == 3 and
@@ -54,7 +62,7 @@ def _supports(layout):
     return indices[anchors], tri
 
 
-def fit_dome(layout):
+def fit_dome(layout: Layout) -> np.ndarray:
     """Fit the upper envelope while ignoring high accessories and long tails."""
     p = np.vstack([c.vertices for c in layout.main + layout.cap]) / layout.radius
     rho = np.linalg.norm(p[:, :2], axis=1)
@@ -67,7 +75,15 @@ def fit_dome(layout):
                      np.clip(top, 1.09, 1.46) - .30]) * layout.radius
 
 
-def sample_crown_color(crown_positions, main_positions, main_colors, radii, radius, *, strength=1.0):
+def sample_crown_color(
+    crown_positions: np.ndarray,
+    main_positions: np.ndarray,
+    main_colors: np.ndarray,
+    radii: np.ndarray,
+    radius: float,
+    *,
+    strength: float = 1.0,
+) -> np.ndarray:
     """Interpolate linear root colour on a periodic ellipsoid grid."""
     roots = main_colors[:, :5]
     fallback = np.median(roots, axis=(0, 1)) if roots.size else np.zeros(3)
@@ -79,7 +95,7 @@ def sample_crown_color(crown_positions, main_positions, main_colors, radii, radi
     upper = q[..., 2] > 0.
     nlon, nlat = 32, 21
 
-    def corners(v):
+    def corners(v: np.ndarray) -> Iterator[tuple[np.ndarray, np.ndarray]]:
         rho = np.linalg.norm(v, axis=-1)
         lon = np.arctan2(v[..., 0], v[..., 2])
         lat = np.arcsin(np.clip(v[..., 1]/np.maximum(rho, 1.e-12), -1., 1.))
@@ -113,7 +129,15 @@ def sample_crown_color(crown_positions, main_positions, main_colors, radii, radi
     return np.maximum(fallback*(1.-strength) + spatial*strength, 0.).astype(np.float32)
 
 
-def temple_arc(phi, side, radii, arch, radius, *, part_depth=0.):
+def temple_arc(
+    phi: np.ndarray,
+    side: np.ndarray,
+    radii: np.ndarray,
+    arch: np.ndarray | None,
+    radius: float,
+    *,
+    part_depth: float = 0.,
+) -> np.ndarray:
     """Angular displacement of the hairline in an ellipsoid cross-section."""
     if arch is None:
         # Leave a rounded ear recess and a small point in front of the ear.
@@ -138,7 +162,13 @@ def temple_arc(phi, side, radii, arch, radius, *, part_depth=0.):
     return rim*side**2.8
 
 
-def front_profile(points, radii, radius, theta, phi):
+def front_profile(
+    points: np.ndarray,
+    radii: np.ndarray,
+    radius: float,
+    theta: np.ndarray,
+    phi: np.ndarray,
+) -> np.ndarray:
     """Measure the broad ridge of raised front roots in ellipsoid space."""
     root = points[:, :max(2, points.shape[1]//4)].reshape(-1,3)
     q = (root-[0.,0.,.30*radius])/radii
@@ -168,8 +198,20 @@ def front_profile(points, radii, radius, theta, phi):
     return height*falloff*np.exp(-np.square((u-.024)/np.where(u<0,.16,.36)))
 
 
-def comb_dome(layout, *, count, steps, seed, parting=0., loft=0.,
-              softness=0., temples=0., band=None, main=None, part_depth=0.):
+def comb_dome(
+    layout: Layout,
+    *,
+    count: int,
+    steps: int,
+    seed: int,
+    parting: float = 0.,
+    loft: float = 0.,
+    softness: float = 0.,
+    temples: float = 0.,
+    band: np.ndarray | None = None,
+    main: np.ndarray | None = None,
+    part_depth: float = 0.,
+) -> dict[str, Any]:
     """Stratified meridians with a swept part and feathered ends.
 
     Each lock travels from under the front roots over the fitted dome toward
@@ -181,7 +223,7 @@ def comb_dome(layout, *, count, steps, seed, parting=0., loft=0.,
     ids, support = _supports(layout)
     radii = fit_dome(layout)
     t = np.linspace(0., 1., steps)[None, :]
-    def rand():
+    def rand() -> np.ndarray:
         return rng.uniform(-1., 1., (count, 1))
     across = 2 * (np.arange(count)[:, None] + rng.random((count, 1))) / count - 1
     side = np.abs(across)
@@ -226,7 +268,7 @@ def comb_dome(layout, *, count, steps, seed, parting=0., loft=0.,
     if part_depth > 0.:
         # Across is the material coordinate, so the crease follows the swept
         # parting even when the seam is combed away from the centreline.
-        def smooth(u):
+        def smooth(u: np.ndarray) -> np.ndarray:
             u = np.clip(u, 0., 1.)
             return u*u*(3 - 2*u)
 
@@ -252,7 +294,16 @@ def comb_dome(layout, *, count, steps, seed, parting=0., loft=0.,
                 local=(p - support[0]) @ frame(support).T, radii=radii)
 
 
-def splice_roots(crown, points, radius, strength, seed, blocked=None, softness=0., part_depth=0.):
+def splice_roots(
+    crown: dict[str, Any],
+    points: np.ndarray,
+    radius: float,
+    strength: float,
+    seed: int,
+    blocked: Callable[[np.ndarray], np.ndarray] | None = None,
+    softness: float = 0.,
+    part_depth: float = 0.,
+) -> tuple[np.ndarray, np.ndarray] | None:
     """Replace a share of meridians with fibres that continue real root tangents.
 
     Sweep backwards from the hairline in ellipsoid coordinates. Blend down
@@ -360,11 +411,11 @@ def splice_roots(crown, points, radius, strength, seed, blocked=None, softness=0
     path = (arc*(1-follow[...,None])+strand*follow[...,None])*axes+origin
     for _ in range(3):
         path[:,1:-1] = .25*(path[:,:-2]+2*path[:,1:-1]+path[:,2:])
-    def relax(p, step):
+    def relax(p: np.ndarray, step: float | np.ndarray) -> None:
         for _ in range(6):
             p[:,1:-1] += step*(p[:,2:]+p[:,:-2]-2*p[:,1:-1])
 
-    def valid_path(p):
+    def valid_path(p: np.ndarray) -> np.ndarray:
         d = np.diff(p,axis=1)
         scale = np.linalg.norm(d,axis=2)
         unit = d/np.maximum(scale[...,None],1.e-10)

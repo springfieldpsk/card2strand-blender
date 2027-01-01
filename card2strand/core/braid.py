@@ -1,4 +1,9 @@
 """Fit a transverse arch or paired side strips and weave independent plaits."""
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any
+
 import numpy as np
 
 from .crown import fit_dome
@@ -6,12 +11,16 @@ from .geometry import TriangleMeshQuery, _barycentric_weights_batch
 from .guides import resample
 from .silhouette import smooth
 
+if TYPE_CHECKING:
+    from .islands import CardMesh
+    from .regions import Layout
 
-def _unit(v):
+
+def _unit(v: np.ndarray) -> np.ndarray:
     return v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1.e-12)
 
 
-def ease_crossovers(points):
+def ease_crossovers(points: np.ndarray) -> None:
     """Ease only sharp interior bends in an automatic weave, in place."""
     rows = np.arange(len(points))
     limit = np.deg2rad(35.9)  # leave room for float32 frame reconstruction
@@ -29,7 +38,7 @@ def ease_crossovers(points):
         rows = np.unique(rows[i])
 
 
-def band_card(layout):
+def band_card(layout: Layout) -> CardMesh | None:
     """A narrow continuous strip over both temples, distinct from a skull cap."""
     best, chosen = 0., None
     for card in layout.cap + layout.main:
@@ -53,7 +62,7 @@ def band_card(layout):
     return chosen
 
 
-def _strip_profile(p):
+def _strip_profile(p: np.ndarray) -> tuple[np.ndarray, float, float]:
     """Fit local lines along the principal axis, independent of mesh ordering."""
     center = p.mean(0)
     delta = p - center
@@ -78,14 +87,32 @@ def _strip_profile(p):
     return line, length, width
 
 
-def band_cards(layout, *, include_main: bool = False) -> list:
+def _pair_side_cards(
+    left: list[tuple[CardMesh, np.ndarray, float, np.ndarray]],
+    right: list[tuple[CardMesh, np.ndarray, float, np.ndarray]],
+) -> list[CardMesh]:
+    """Select the most symmetric left/right pair of narrow side strips."""
+    best, pair = np.inf, []
+    mirror = np.array([-1., 1., 1.])
+    for a, ca, la, pa in left:
+        for b, cb, lb, pb in right:
+            if np.max(np.abs(ca*mirror - cb)) >= .18 or not .82 <= la/lb <= 1.22:
+                continue
+            # A pair of diverging locks can have matching centroids.
+            error = np.sqrt(np.mean(np.sum(((pa-ca)*mirror - (pb-cb))**2, axis=1)))
+            if error < best and error < .18:
+                best, pair = error, [a, b]
+    return pair
+
+
+def band_cards(layout: Layout, *, include_main: bool = False) -> list[CardMesh]:
     """Prefer a spanning arch. Only opt-in callers may pair loose side locks."""
     arch = band_card(layout)
     if arch is not None:
         return [arch]
 
-    left: list[tuple] = []
-    right: list[tuple] = []
+    left: list[tuple[CardMesh, np.ndarray, float, np.ndarray]] = []
+    right: list[tuple[CardMesh, np.ndarray, float, np.ndarray]] = []
     candidates = layout.cap + layout.main if include_main else layout.cap
     for i, card in enumerate(candidates):
         p = card.vertices / layout.radius
@@ -108,20 +135,10 @@ def band_cards(layout, *, include_main: bool = False) -> list:
         side = left if center[0] < 0 else right
         side.append((card, center, length, line))
 
-    best, pair = np.inf, []
-    mirror = np.array([-1., 1., 1.])
-    for a, ca, la, pa in left:
-        for b, cb, lb, pb in right:
-            if np.max(np.abs(ca*mirror - cb)) >= .18 or not .82 <= la/lb <= 1.22:
-                continue
-            # A pair of diverging locks can have matching centroids.
-            error = np.sqrt(np.mean(np.sum(((pa-ca)*mirror - (pb-cb))**2, axis=1)))
-            if error < best and error < .18:
-                best, pair = error, [a, b]
-    return pair
+    return _pair_side_cards(left, right)
 
 
-def strip_path(layout, card, outset):
+def strip_path(layout: Layout, card: CardMesh, outset: float) -> np.ndarray:
     """Return a gently smoothed, top-to-bottom side guide in head-local units."""
     line, _, _ = _strip_profile(card.vertices / layout.radius)
     path = resample(line, 61)
@@ -132,13 +149,13 @@ def strip_path(layout, card, outset):
     return path*layout.radius + outset*_unit(radial)
 
 
-def band_panel(layout):
+def band_panel(layout: Layout) -> np.ndarray | None:
     """Return the detected strip in head radii."""
     card = band_card(layout)
     return None if card is None else card.vertices/layout.radius
 
 
-def fitted_paths(layout, panel, width, outset):
+def fitted_paths(layout: Layout, panel: np.ndarray, width: float, outset: float) -> list[np.ndarray]:
     """One continuous band from ear to ear; embed the two ends in the shell."""
     r = layout.radius
     axes = fit_dome(layout)/r
@@ -173,7 +190,13 @@ def fitted_paths(layout, panel, width, outset):
     return [path*r]
 
 
-def braid_paths(layout, mode, guides, width, outset):
+def braid_paths(
+    layout: Layout,
+    mode: str,
+    guides: list[np.ndarray] | None,
+    width: float,
+    outset: float,
+) -> list[np.ndarray]:
     if mode == "OFF":
         return []
     if mode == "CURVE":
@@ -188,7 +211,7 @@ def braid_paths(layout, mode, guides, width, outset):
     return [strip_path(layout, card, outset) for card in cards]
 
 
-def _transport(path, origin):
+def _transport(path: np.ndarray, origin: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     tangent = _unit(np.gradient(path,axis=0))
     side = np.empty_like(path)
     n = path[0]-origin
@@ -203,7 +226,7 @@ def _transport(path, origin):
     return side, np.cross(side, tangent)
 
 
-def _variation(rng, t, knots):
+def _variation(rng: np.random.Generator, t: np.ndarray, knots: int | float) -> np.ndarray:
     """Bounded, smooth fluctuations with a repeatable seed."""
     knots = max(3, int(knots))
     x = t*(knots-1)
@@ -212,8 +235,18 @@ def _variation(rng, t, knots):
     return samples[i] + (samples[i+1]-samples[i])*smooth(x-i)
 
 
-def weave(paths, *, width, pitch, per_path, seed, head_radius, variation=0., end_stagger=0.,
-          return_spines=False):
+def weave(
+    paths: Sequence[np.ndarray],
+    *,
+    width: float,
+    pitch: float,
+    per_path: int,
+    seed: int,
+    head_radius: float,
+    variation: float = 0.,
+    end_stagger: float = 0.,
+    return_spines: bool = False,
+) -> dict[str, Any]:
     """Weave three plies, optionally retaining each guide before fibre staggering."""
     if per_path < 3 or width <= 0 or pitch <= 0 or not paths:
         raise ValueError("Braid needs positive width, pitch, three fibres and an open path.")
@@ -290,15 +323,16 @@ def weave(paths, *, width, pitch, per_path, seed, head_radius, variation=0., end
         tones.append(tone)
         widths.append(fibre_width)
         labels.append(bunch+3*i)
-    result = dict(positions=np.vstack(positions), tone=np.vstack(tones), width=np.vstack(widths),
-                  bundle_id=np.concatenate(labels).astype(np.int32), cycles=cycles)
+    result: dict[str, Any] = dict(positions=np.vstack(positions), tone=np.vstack(tones),
+                                  width=np.vstack(widths),
+                                  bundle_id=np.concatenate(labels).astype(np.int32), cycles=cycles)
     if return_spines:
         result["spines"] = np.asarray(spines, dtype=np.float64)
         result["path_id"] = np.repeat(np.arange(len(paths), dtype=np.int32), per_path)
     return result
 
 
-def bind_braid_spines(spines, cards) -> dict:
+def bind_braid_spines(spines: np.ndarray, cards: Sequence[CardMesh]) -> dict[str, np.ndarray]:
     """Bind each head-local guide sample once for all three plies.
 
     Index the returned arrays by weave's path_id to share Surface Follow anchors.

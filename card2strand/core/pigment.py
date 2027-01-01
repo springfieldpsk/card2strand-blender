@@ -1,8 +1,16 @@
 """Scene-linear pigment calibration. Input is the original, ungraded UV sample."""
+from __future__ import annotations
+
 import numpy as np
 
 
-def calibrate(rgb, strength=1., ev=0., saturation=1., regions=None):
+def calibrate(
+    rgb: np.ndarray,
+    strength: float = 1.,
+    ev: float = 0.,
+    saturation: float = 1.,
+    regions: np.ndarray | None = None,
+) -> tuple[np.ndarray, float]:
     source = np.asarray(rgb, dtype=np.float32)
     if strength == 0. and ev == 0. and saturation == 1.:
         return source.copy(), 0.

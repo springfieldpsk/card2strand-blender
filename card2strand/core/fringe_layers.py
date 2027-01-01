@@ -35,7 +35,7 @@ class FringeLayers:
     seed: int = 317
     head_radius: float = .105
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         lo, hi = np.asarray(self.tip_min), np.asarray(self.tip_max)
         if lo.shape != (3,) or hi.shape != (3,) or not np.all(lo < hi):
             raise ValueError("Expected two ordered tip bounds")
@@ -54,7 +54,7 @@ class FringeLayers:
             raise ValueError("Invalid fringe dimensions, color, or sampling settings")
 
 
-def _sample(xyz, t, u):
+def _sample(xyz: np.ndarray, t: np.ndarray, u: float) -> np.ndarray:
     """Linear interpolation at a fixed arc fraction for each individual curve."""
     end = np.minimum(np.sum(t < u, axis=1), t.shape[1] - 1)
     rows = np.arange(len(t))
@@ -63,7 +63,13 @@ def _sample(xyz, t, u):
     return (1 - blend) * xyz[rows, end - 1] + blend * xyz[rows, end]
 
 
-def layer_fringe(points: np.ndarray, spec: FringeLayers, *, curve_ids=None, protection=None):
+def layer_fringe(
+    points: np.ndarray,
+    spec: FringeLayers,
+    *,
+    curve_ids: np.ndarray | None = None,
+    protection: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Return XYZ offset, radius and albedo factors, fuzz and layer IDs (-1 outside).
 
     IDs 0, 1, 2 refer to foundation, raised ribs and individual wisps.

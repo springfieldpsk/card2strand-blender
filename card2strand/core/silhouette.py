@@ -1,13 +1,15 @@
 """Gather tied locks and redistribute loose length across thin rear corridors."""
+from __future__ import annotations
+
 import numpy as np
 
 
-def smooth(t):
+def smooth(t: np.ndarray | float) -> np.ndarray:
     t = np.clip(t, 0., 1.)
     return t*t*(3-2*t)
 
 
-def tail_groups(p):
+def tail_groups(p: np.ndarray) -> list[np.ndarray]:
     """Find concentrated locks flaring out from a rear or lateral tie.
 
     Coordinates are head radii. A narrow group must also project beyond the
@@ -73,7 +75,13 @@ def tail_groups(p):
     return groups
 
 
-def gather(p, strength, rng, fullness=0., curl=0.):
+def gather(
+    p: np.ndarray,
+    strength: float,
+    rng: np.random.Generator,
+    fullness: float = 0.,
+    curl: float = 0.,
+) -> np.ndarray:
     """Move bundles towards a rolling median spine in the local cross-section."""
     spine = np.median(p, axis=0)
     for _ in range(2):
@@ -105,7 +113,15 @@ def gather(p, strength, rng, fullness=0., curl=0.):
     return p+change
 
 
-def tail_shape(p, target, axis, t, mix, fullness, curl):
+def tail_shape(
+    p: np.ndarray,
+    target: np.ndarray,
+    axis: np.ndarray,
+    t: np.ndarray,
+    mix: np.ndarray,
+    fullness: float,
+    curl: float,
+) -> np.ndarray:
     """Inflate the cross-section and continue each lock's existing bend.
 
     Work on the gathered field, so core fibres keep bridging neighbouring
@@ -122,7 +138,7 @@ def tail_shape(p, target, axis, t, mix, fullness, curl):
     if curl:
         # Measure the bending plane on the distal arc, not the short
         # staggered terminal segment. Integrate rotated unit directions.
-        def unit(v):
+        def unit(v: np.ndarray) -> np.ndarray:
             return v/np.maximum(np.linalg.norm(v,axis=-1,keepdims=True),1.e-9)
         m = p.shape[1]-1
         a,b,c = (max(0,round(m*f)) for f in (.58,.77,.96))
@@ -151,7 +167,7 @@ def tail_shape(p, target, axis, t, mix, fullness, curl):
     return change
 
 
-def _transport(x, z, weights, sigma=.145):
+def _transport(x: np.ndarray, z: np.ndarray, weights: np.ndarray, sigma: float = .145) -> np.ndarray:
     """Monotone mass transport from a rear histogram to its smoothed density."""
     bins = np.linspace(-2.5, 2.5, 221)
     levels = np.linspace(-3.4, 1.6, 51)
@@ -179,12 +195,12 @@ def _transport(x, z, weights, sigma=.145):
     ix = np.clip((x-centers[0])/dx,0.,len(centers)-1.001)
     iz = np.clip((z-levels[0])/(levels[1]-levels[0])-.5,0.,len(shift)-1.001)
     i,j = ix.astype(int),iz.astype(int)
-    def sample(row):
+    def sample(row: np.ndarray) -> np.ndarray:
         return (1-(ix-i))*shift[row,i]+(ix-i)*shift[row,i+1]
     return np.clip(sample(j)*(1-(iz-j))+sample(j+1)*(iz-j), -.14, .14)
 
 
-def fill_gaps(p, strength, rng):
+def fill_gaps(p: np.ndarray, strength: float, rng: np.random.Generator) -> np.ndarray:
     """Spread neighbouring curves into underpopulated rear columns, by height."""
     x,y,z = p.transpose(2,0,1)
     visible = smooth((y-.30)/.52)*smooth((1.2-z)/.68)*smooth((z+2.9)/1.7)
@@ -204,8 +220,17 @@ def fill_gaps(p, strength, rng):
     return q
 
 
-def shape_back(points, mask, radius, *, gather_strength, gap_strength, seed,
-               fullness=0., curl=0.):
+def shape_back(
+    points: np.ndarray,
+    mask: np.ndarray,
+    radius: float,
+    *,
+    gather_strength: float,
+    gap_strength: float,
+    seed: int,
+    fullness: float = 0.,
+    curl: float = 0.,
+) -> tuple[np.ndarray, np.ndarray]:
     ids = np.flatnonzero(mask)
     p = points[ids]/radius
     groups = tail_groups(p)

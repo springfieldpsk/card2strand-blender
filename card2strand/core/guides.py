@@ -1,12 +1,16 @@
 """Root-locked combing and one-sided clearance constraints, in head space."""
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+
 import numpy as np
 
 
-def _unit(a):
+def _unit(a: np.ndarray) -> np.ndarray:
     return a / np.maximum(np.linalg.norm(a, axis=-1, keepdims=True), 1.e-10)
 
 
-def resample(path, steps):
+def resample(path: np.ndarray, steps: int) -> np.ndarray:
     distance = np.r_[0., np.cumsum(np.linalg.norm(np.diff(path, axis=0), axis=1))]
     if distance[-1] < 1.e-7:
         raise ValueError("Guide has no length.")
@@ -14,7 +18,7 @@ def resample(path, steps):
     return np.column_stack([np.interp(t, distance, a) for a in path.T])
 
 
-def mean_guides(points, bundles):
+def mean_guides(points: np.ndarray, bundles: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """One path per lock, smoothing interior points only."""
     _, index, count = np.unique(bundles, return_inverse=True, return_counts=True)
     index = index.ravel()
@@ -25,7 +29,7 @@ def mean_guides(points, bundles):
     return guides, index, count
 
 
-def _match(points, guides, radius):
+def _match(points: np.ndarray, guides: np.ndarray, radius: float) -> tuple[np.ndarray, np.ndarray]:
     # A tip edit must not change which lock is attached. Use the root and
     # initial heading only. Limit memory even for dense user-drawn curves.
     indices = np.empty(len(points), np.int32)
@@ -43,7 +47,13 @@ def _match(points, guides, radius):
     return indices, weights
 
 
-def comb(points, bundles, strength, guides=None, radius=.035):
+def comb(
+    points: np.ndarray,
+    bundles: np.ndarray,
+    strength: float,
+    guides: Sequence[np.ndarray] | np.ndarray | None = None,
+    radius: float = .035,
+) -> np.ndarray:
     """Blend unit tangents, then integrate each strand's own segment lengths."""
     if not strength:
         return points.copy()
@@ -73,7 +83,14 @@ def comb(points, bundles, strength, guides=None, radius=.035):
     return result
 
 
-def detour(points, surface, sign, gap, radius, ceiling):
+def detour(
+    points: np.ndarray,
+    surface: Callable[[np.ndarray], np.ndarray],
+    sign: float,
+    gap: float,
+    radius: float,
+    ceiling: float,
+) -> np.ndarray:
     """Try lateral corridors when a raised panel would push tips far forward.
     Use a soft minimum so neighbouring strands can fan out continuously.
     """
@@ -102,7 +119,7 @@ def detour(points, surface, sign, gap, radius, ceiling):
     return result
 
 
-def restore_length(points, solved):
+def restore_length(points: np.ndarray, solved: np.ndarray) -> np.ndarray:
     """Trim excess arc length after a detour while retaining the bind root."""
     length = np.linalg.norm(np.diff(points, axis=1), axis=2).sum(1)
     arc = np.linalg.norm(np.diff(solved, axis=1), axis=2).cumsum(1)
@@ -115,7 +132,14 @@ def restore_length(points, solved):
     return solved
 
 
-def clear_surface(points, radii, surface, sign, gap, radius):
+def clear_surface(
+    points: np.ndarray,
+    radii: np.ndarray,
+    surface: Callable[[np.ndarray], np.ndarray],
+    sign: float,
+    gap: float,
+    radius: float,
+) -> np.ndarray:
     """Solve front or back clearance along local Y. Constrain the interior
     of segments as well as knots, spreading the displacement along the lock.
     """
@@ -150,7 +174,13 @@ def clear_surface(points, radii, surface, sign, gap, radius):
     return result
 
 
-def _drape_deficit(points, radii, surface, sign, gap):
+def _drape_deficit(
+    points: np.ndarray,
+    radii: np.ndarray,
+    surface: Callable[[np.ndarray], np.ndarray],
+    sign: float,
+    gap: float,
+) -> np.ndarray:
     """Project each quarter-segment constraint onto both incident knots."""
     needed = np.zeros(points.shape[:2], dtype=points.dtype)
     for f in (0., .25, .5, .75):
@@ -168,8 +198,18 @@ def _drape_deficit(points, radii, surface, sign, gap):
     return needed
 
 
-def drape_surface(points, radii, surface, normal_lookup, sign, gap, radius, strength=1.0,
-                  *, masked_normals=False):
+def drape_surface(
+    points: np.ndarray,
+    radii: np.ndarray,
+    surface: Callable[[np.ndarray], np.ndarray],
+    normal_lookup: Callable[..., np.ndarray],
+    sign: float,
+    gap: float,
+    radius: float,
+    strength: float = 1.0,
+    *,
+    masked_normals: bool = False,
+) -> np.ndarray:
     """Lift penetrating locks over a garment, keeping their bind roots fixed."""
     if strength <= 0.:
         return points.copy()
@@ -243,7 +283,7 @@ def drape_surface(points, radii, surface, normal_lookup, sign, gap, radius, stre
     return result
 
 
-def limit_bends(base, target):
+def limit_bends(base: np.ndarray, target: np.ndarray) -> np.ndarray:
     """Back off individual corrections that create kinks or collapsed steps."""
     result = target.copy()
     old = np.linalg.norm(np.diff(base, axis=1), axis=2)
