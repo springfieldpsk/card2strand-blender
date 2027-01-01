@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">Card2Strand</title>
+  <desc id="desc">A square cut by a diagonal: a solid aqua triangle (the hair card) and four cream strands with a tip, on deep teal.</desc>
+
+  <!--
+    Palette (2027 trend colours):
+      tile    #173B4A  deep teal
+      card    #85CED1  Aqua Splash, Pantone Color of the Year 2027 (14-4812)
+      strands #F4F1E8  pepper white
+  -->
+
+  <!-- Tile. Delete this rect for a transparent background. -->
+  <rect id="tile" width="512" height="512" fill="#173B4A"/>
+
+  <!-- Card: lower-left triangle of the 400 px square that spans 56..456. -->
+  <path id="card" fill="#85CED1" d="M 56 56 L 56 456 L 456 456 Z"/>
+
+  <!-- Strands: bands parallel to the diagonal, 40 wide with 40 gaps, cut off by the square. -->
+  <g id="strands" fill="#F4F1E8">
+    <path d="M 96 56 H 136 L 456 376 V 416 Z"/>
+    <path d="M 176 56 H 216 L 456 296 V 336 Z"/>
+    <path d="M 256 56 H 296 L 456 216 V 256 Z"/>
+    <path d="M 336 56 H 376 L 456 136 V 176 Z"/>
+    <path d="M 416 56 H 456 V 96 Z"/>
+  </g>
+</svg>
