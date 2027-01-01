@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 import importlib.util
+import json
 import os
 from pathlib import Path
 import py_compile
@@ -21,6 +22,7 @@ from build_extension import (
     extract_bl_info_version,
     has_bl_info,
     read_manifest_version,
+    read_pyproject_version,
     sha256_file,
 )
 
@@ -61,6 +63,11 @@ class Report:
 
 def check_versions(expected: str | None) -> str:
     manifest = read_manifest_version()
+    pyproject = read_pyproject_version()
+    if pyproject != manifest:
+        raise ValueError(
+            f"Version mismatch: blender_manifest.toml={manifest!r}, pyproject.toml={pyproject!r}"
+        )
     init_path = PKG_DIR / "__init__.py"
     if has_bl_info(init_path.read_text(encoding="utf-8"), filename=str(init_path)):
         raise ValueError(f"{init_path} must not define legacy bl_info for Blender Extensions Platform")
@@ -68,7 +75,11 @@ def check_versions(expected: str | None) -> str:
     for required in ("copyright", 'license = ["SPDX:GPL-3.0-or-later"]', "[build]"):
         if required not in manifest_text:
             raise ValueError(f"blender_manifest.toml missing required entry: {required}")
-    print(f"blender_manifest.toml={manifest}, __init__.py bl_info=absent (compliant)", flush=True)
+    print(
+        f"blender_manifest.toml={manifest}, pyproject.toml={pyproject}, "
+        "__init__.py bl_info=absent (compliant)",
+        flush=True,
+    )
     if expected is not None and manifest != expected:
         raise ValueError(f"Version mismatch: manifest={manifest}, expected={expected!r}")
     return manifest
@@ -264,10 +275,7 @@ def run_static_qa(report: Report, *, strict: bool) -> None:
     if _has_module("mypy"):
         with report.step("Type check (mypy)"):
             subprocess.run(
-                [
-                    sys.executable, "-B", "-m", "mypy",
-                    "card2strand/core", "scripts/build_extension.py", "scripts/ci_verify.py",
-                ],
+                [sys.executable, "-B", "-m", "mypy", "card2strand", "scripts"],
                 cwd=ROOT,
                 check=True,
             )
@@ -275,7 +283,42 @@ def run_static_qa(report: Report, *, strict: bool) -> None:
         raise ValueError("mypy is required with --strict-qa (pip install mypy)")
 
 
-def run_core_tests(report: Report, *, strict: bool, min_coverage: float) -> None:
+def _check_per_module_coverage(cov_json_path: Path, min_module_coverage: float) -> None:
+    data = json.loads(cov_json_path.read_text(encoding="utf-8"))
+    files = data.get("files", {})
+    core_scores: list[tuple[float, str]] = []
+    for raw_path, entry in files.items():
+        norm_path = str(raw_path).replace("\\", "/")
+        if "/card2strand/core/" not in f"/{norm_path}":
+            continue
+        summary = entry.get("summary", {})
+        pct = float(summary.get("percent_covered", 0.0))
+        core_scores.append((pct, norm_path))
+
+    if not core_scores:
+        raise ValueError(f"No card2strand/core/ modules found in coverage report {cov_json_path}")
+
+    core_scores.sort(key=lambda item: (item[0], item[1]))
+    lowest_pct, lowest_name = core_scores[0]
+    print(
+        f"Lowest core module coverage: {lowest_name} ({lowest_pct:.1f}% vs floor {min_module_coverage:.1f}%)",
+        flush=True,
+    )
+    failing = [(name, pct) for pct, name in core_scores if pct < min_module_coverage]
+    if failing:
+        details = ", ".join(f"{name}={pct:.1f}%" for name, pct in failing)
+        raise ValueError(
+            f"Core modules below {min_module_coverage:.1f}% coverage floor: {details}"
+        )
+
+
+def run_core_tests(
+    report: Report,
+    *,
+    strict: bool,
+    min_coverage: float,
+    min_module_coverage: float,
+) -> None:
     use_cov = _has_module("coverage")
     if strict and not use_cov:
         raise ValueError("coverage is required with --strict-qa (pip install coverage)")
@@ -284,6 +327,7 @@ def run_core_tests(report: Report, *, strict: bool, min_coverage: float) -> None
         if use_cov:
             with tempfile.TemporaryDirectory(prefix="card2strand-cov-") as tmp:
                 cov_file = Path(tmp) / ".coverage"
+                cov_json = Path(tmp) / "cov.json"
                 env = os.environ.copy()
                 env["COVERAGE_FILE"] = str(cov_file)
                 subprocess.run(
@@ -299,6 +343,14 @@ def run_core_tests(report: Report, *, strict: bool, min_coverage: float) -> None
                 if min_coverage > 0:
                     cmd.append(f"--fail-under={min_coverage:g}")
                 subprocess.run(cmd, cwd=ROOT, env=env, check=True)
+                subprocess.run(
+                    [sys.executable, "-B", "-m", "coverage", "json", "-o", str(cov_json)],
+                    cwd=ROOT,
+                    env=env,
+                    check=True,
+                )
+                if min_module_coverage > 0:
+                    _check_per_module_coverage(cov_json, min_module_coverage)
         else:
             subprocess.run(
                 [
@@ -400,9 +452,16 @@ def main() -> int:
     parser.add_argument(
         "--min-coverage",
         type=float,
-        default=85.0,
+        default=88.0,
         metavar="PCT",
         help="Minimum core branch/statement coverage percentage when coverage is installed",
+    )
+    parser.add_argument(
+        "--min-module-coverage",
+        type=float,
+        default=85.0,
+        metavar="PCT",
+        help="Minimum per-module coverage percentage for card2strand/core/ when coverage is installed",
     )
     parser.add_argument("--dist-dir", type=Path, default=ROOT / "dist", metavar="PATH")
     args = parser.parse_args()
@@ -414,7 +473,12 @@ def main() -> int:
         with report.step("Python syntax"):
             check_syntax()
         run_static_qa(report, strict=args.strict_qa)
-        run_core_tests(report, strict=args.strict_qa, min_coverage=args.min_coverage)
+        run_core_tests(
+            report,
+            strict=args.strict_qa,
+            min_coverage=args.min_coverage,
+            min_module_coverage=args.min_module_coverage,
+        )
         with report.step("ZIP layouts and SHA-256"):
             archive = package(args.dist_dir.expanduser().resolve(), version)
         if not args.core_only:

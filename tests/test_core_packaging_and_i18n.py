@@ -91,6 +91,14 @@ class TestManifestAndInitCompliance(unittest.TestCase):
         source = init_path.read_text(encoding="utf-8")
         self.assertFalse(build_extension.has_bl_info(source, filename=str(init_path)))
 
+    def test_pyproject_version_matches_manifest(self) -> None:
+        pyproject_path = ROOT / "pyproject.toml"
+        self.assertTrue(pyproject_path.is_file(), "pyproject.toml must exist")
+        self.assertEqual(
+            build_extension.read_pyproject_version(),
+            build_extension.read_manifest_version(),
+        )
+
 
 class TestBuildExtensionRoundTrip(unittest.TestCase):
     def test_extension_zip_contents_and_deterministic_sha256(self) -> None:

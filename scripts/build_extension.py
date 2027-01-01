@@ -51,6 +51,29 @@ def read_manifest_version() -> str:
     return read_manifest_meta()["version"]
 
 
+def read_pyproject_version() -> str:
+    """Read [project].version from pyproject.toml."""
+    pyproject_path = ROOT / "pyproject.toml"
+    text = pyproject_path.read_text(encoding="utf-8")
+    version: object = None
+    try:
+        import tomllib
+    except ImportError:  # Keep the standalone builder usable before Python 3.11.
+        section = re.search(r"(?ms)^\[project\]\s*\n(.*?)(?=^\[|\Z)", text)
+        if section:
+            match = re.search(r'^version\s*=\s*"([^"]+)"', section.group(1), flags=re.MULTILINE)
+            if match:
+                version = match.group(1)
+    else:
+        project = tomllib.loads(text).get("project")
+        if isinstance(project, dict):
+            version = project.get("version")
+
+    if not isinstance(version, str) or not version:
+        raise ValueError(f"Missing or invalid [project].version in {pyproject_path}")
+    return version
+
+
 def _is_bl_info_node(node: ast.stmt) -> bool:
     if isinstance(node, ast.Assign):
         return any(isinstance(target, ast.Name) and target.id == "bl_info" for target in node.targets)

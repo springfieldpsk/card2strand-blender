@@ -1,5 +1,6 @@
 [project]
 name = "card2strand"
+# Single source of truth is card2strand/blender_manifest.toml (sync enforced by scripts/ci_verify.py).
 version = "2.7.0"
 description = "Generate live volumetric Blender hair curves that follow deforming hair cards"
 readme = "README.md"
@@ -73,6 +74,18 @@ module = [
   "mathutils.*",
 ]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "card2strand.core.*"
+disallow_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = [
+  "card2strand.properties",
+  "card2strand.operators",
+]
+# Blender RNA registration uses PropertyGroup/Operator class annotations like `x: BoolProperty(...)`.
+disable_error_code = ["valid-type"]
 
 [tool.coverage.run]
 branch = true
