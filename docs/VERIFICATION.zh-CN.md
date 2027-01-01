@@ -2,7 +2,7 @@
 
 [English](VERIFICATION.md) | 简体中文
 
-本版评估涵盖 **89 项 NumPy 单元测试**、**8 套无头 Blender 集成测试**、**8 类程序化发型家族**以及**跨 4 条管线的 5 个外部角色基准**。参考环境为 Windows 上的 Blender 5.3.1，渲染对比使用 Cycles（OptiX）。清单中声明的最低版本 Blender 4.2 为兼容性目标；以下数据描述的是已实测的构建与场景。
+本版评估涵盖 **116 项 NumPy 单元与属性化测试**（核心分支覆盖率 `93%+`，单模块下限 `≥85%`）、**8 套无头 Blender 集成测试**、**8 类程序化发型家族**以及**跨 4 条管线的 5 个外部角色基准**。云端 CI 已实测通过 **Blender 4.2.23 LTS**、**4.5.18 LTS** 与 **5.3.1**；Windows Cycles OptiX 渲染对比使用 Blender 5.3.1。以下数据描述的是已实测的构建与场景。
 
 **所有公开 CI 测试均使用自包含的程序化网格。** 受版权保护的第三方角色资产为外部文件，不随本仓库分发，运行 CI 也从不依赖它们。下文外部角色结果仅为发版实测观察；程序化测试套件才是可复现对应行为的公开手段。
 
@@ -11,11 +11,11 @@
 在仓库根目录使用已安装 NumPy 的独立 Python 环境。执行第二条命令时，请将占位路径替换为本机 Blender 可执行文件路径。
 
 ```sh
-python -B scripts/ci_verify.py --core-only
-python -B scripts/ci_verify.py --blender /path/to/blender
+python -B scripts/ci_verify.py --core-only --strict-qa
+python -B scripts/ci_verify.py --blender /path/to/blender --strict-qa
 ```
 
-第一条命令检查版本一致性、Python 语法、核心单元测试及打包布局，并生成 ZIP 与校验和。完整运行还会增加 Blender 官方 `extension validate` 校验、隔离环境扩展安装、算子与 Alembic 冒烟测试、干净配置文件重载，以及自动发现的 `test_blender_*.py` 套件。冒烟测试会在停用插件重新打开前后，对比第 1、2、3 帧上求值后的 float32 位置缓冲区。
+第一条命令检查版本一致性（`blender_manifest.toml` 与 `pyproject.toml`）、Python 语法、`ruff` 静态检查、全仓 `mypy` 类型检查、全部 116 项核心测试（含总体与单模块覆盖率门禁）及确定性打包布局和校验和。完整运行还会增加 Blender 官方 `extension validate` 与 `extension build` 校验、隔离环境扩展安装、算子与 Alembic 冒烟测试、干净配置文件重载，以及自动发现的 `test_blender_*.py` 套件。冒烟测试会在停用插件重新打开前后，对比第 1、2、3 帧上求值后的 float32 位置缓冲区。
 
 若要定位某项回归，可按[贡献指南](../CONTRIBUTING.zh-CN.md#运行检查)中的命令单独运行对应文件。Blender 测试均在后台进程中以 `--factory-startup --disable-autoexec --python-exit-code 1` 运行。禁用自动执行仍允许运行显式指定的测试驱动脚本。重载检查还会移除或不加载插件，以验证原生播放能力。
 

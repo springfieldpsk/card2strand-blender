@@ -91,13 +91,15 @@ blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P scripts/
 
 ## 验证概览
 
-扩展清单声明的最低版本为 **Blender 4.2**。
-实测环境为 **Windows 上的 Blender 5.3.1 / Cycles**，旧版尚未逐版验证。
+扩展清单声明的最低版本为 **Blender 4.2**。云端 CI 已实测通过
+**Blender 4.2.23 LTS**、**4.5.18 LTS** 与 **5.3.1**；角色参考渲染环境为 **Windows 上的 Blender 5.3.1 / Cycles**。
 
 | 验证项目 | 实测结果 |
 | --- | --- |
 | 实际角色覆盖 | 4 条制作管线 · 5 个实际角色 |
-| 自动化回归 | 89 项核心单元测试 · 8 套 Blender 5.3.1 集成测试 |
+| 自动化回归 | 116 项核心单元测试（核心分支覆盖率 `93%+`，单模块下限 `≥85%`） · 8 套 Blender 集成测试 |
+| 静态质检与类型检查 | `ruff` 0 报错 · 全仓 `mypy` 0 报错（`core/` 开启 `disallow_untyped_defs`） |
+| 多版本兼容 CI | 已实证 Blender 4.2.23 LTS · 4.5.18 LTS · 5.3.1 全绿通过 |
 | 生成耗时 | 程序化预览 5,000 × 28 约 0.34–0.39 秒 · 实际角色 50,000 × 28 约 7–9 秒 |
 | 动态绑定 | 测试姿态下发根误差 ≤ 0.0002 mm |
 | Alembic 动画 | 抽样控制点坐标误差 0.0 m · 曲线数和控制点数一致 · 半径属性保留 |
@@ -126,8 +128,8 @@ docs/               使用指南、开发文档、性能基准与路线图
 如需完整验证，请将第二条命令中的占位路径换成 Blender 可执行文件的路径后运行。
 
 ```sh
-python scripts/ci_verify.py --core-only
-python scripts/ci_verify.py --blender /path/to/blender
+python -B scripts/ci_verify.py --core-only --strict-qa
+python -B scripts/ci_verify.py --blender /path/to/blender --strict-qa
 ```
 
 如果只需构建扩展包和旧式插件包，依次执行以下命令，产物位于 `dist/`。

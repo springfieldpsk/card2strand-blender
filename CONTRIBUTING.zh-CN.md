@@ -36,8 +36,8 @@ Fork [本仓库](https://github.com/springfieldpsk/card2strand-blender)，创建
 完整模式还会校验扩展包并测试隔离安装。请将 `/path/to/blender` 替换为本机 Blender 可执行文件路径。
 
 ```sh
-python -B scripts/ci_verify.py --core-only
-python -B scripts/ci_verify.py --blender /path/to/blender
+python -B scripts/ci_verify.py --core-only --strict-qa
+python -B scripts/ci_verify.py --blender /path/to/blender --strict-qa
 ```
 
 也可直接通过 `unittest` 发现并运行全部核心测试，或按文件名筛选。

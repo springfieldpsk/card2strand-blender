@@ -22,8 +22,8 @@ Fork [the repository](https://github.com/springfieldpsk/card2strand-blender), cr
 The verification runner supports a fast core pass and a full pass. Both build the packages in `dist/`. The full run also validates the extension and tests an isolated installation. Replace `/path/to/blender` with your Blender executable.
 
 ```sh
-python -B scripts/ci_verify.py --core-only
-python -B scripts/ci_verify.py --blender /path/to/blender
+python -B scripts/ci_verify.py --core-only --strict-qa
+python -B scripts/ci_verify.py --blender /path/to/blender --strict-qa
 ```
 
 To run directly, use discovery for all core tests or narrow the filename pattern. Start each Blender suite in a fresh background process. The tests reset scene data and must stay separate from production scenes.

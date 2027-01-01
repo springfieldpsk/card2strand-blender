@@ -96,13 +96,16 @@ drive 5,000 strands. Press **F12** for the Cycles render, or open
 
 ## Verification snapshot
 
-The Extension manifest sets **Blender 4.2+** as the minimum. Verification used
-**Blender 5.3.1 / Cycles on Windows**. Earlier versions have not been tested individually.
+The Extension manifest sets **Blender 4.2+** as the minimum. Automated CI
+verifies **Blender 4.2.23 LTS**, **4.5.18 LTS**, and **5.3.1** on Linux;
+reference character renders used **Blender 5.3.1 / Cycles on Windows**.
 
 | Check | Observed result |
 | --- | --- |
 | Production coverage | 4 pipelines · 5 real characters |
-| Automated regressions | 89 core unit tests · 8 Blender 5.3.1 integration suites |
+| Automated regressions | 116 core unit tests (`93%+` branch coverage, `≥85%` per-module floor) · 8 Blender integration suites |
+| Static QA & typing | `ruff` 0 errors · full-package `mypy` 0 errors (`disallow_untyped_defs` in `core/`) |
+| Multi-version CI | Verified on Blender 4.2.23 LTS · 4.5.18 LTS · 5.3.1 |
 | Generation time | 5k × 28 synthetic preview in ~0.34–0.39 s · 50k × 28 production rigs in ~7–9 s |
 | Live binding | ≤ 0.0002 mm root error in the tested poses |
 | Animated Alembic | 0.0 m sampled point error · curve and point counts matched · radius present |
@@ -132,8 +135,8 @@ From the repository root, use the first command for core tests and packaging.
 For the full run, use the second with the path to your Blender executable.
 
 ```sh
-python scripts/ci_verify.py --core-only
-python scripts/ci_verify.py --blender /path/to/blender
+python -B scripts/ci_verify.py --core-only --strict-qa
+python -B scripts/ci_verify.py --blender /path/to/blender --strict-qa
 ```
 
 To build just the Extension and legacy packages in `dist/`, run both commands.

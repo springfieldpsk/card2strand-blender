@@ -59,7 +59,7 @@ This document defines the mandatory engineering rules, architecture boundaries, 
 ## 4. Coding, Typing & Performance Standards
 
 - **Formatting & Linting**: Conform strictly to `pyproject.toml` (`target-version = "py310"`, `line-length = 110`, LF `\n` line endings, sorted imports). Run `ruff` and `mypy` before finishing any code edit.
-- **Type Annotations**: Include `from __future__ import annotations` and clear Python 3.10+ type hints on new/modified functions in `card2strand/core/`, `card2strand/blender_ops/`, and `scripts/`. Keep `mypy card2strand/core scripts/build_extension.py scripts/ci_verify.py` at **0 errors**.
+- **Type Annotations**: Include `from __future__ import annotations` and complete Python 3.10+ parameter/return type hints on all functions in `card2strand/core/` (`disallow_untyped_defs = true` enforced in `pyproject.toml`) and new/modified functions across `card2strand/blender_ops/` and `scripts/`. Keep `mypy card2strand scripts` at **0 errors**.
 - **Performance & Honest Comments**:
   - Vectorize hot array paths in pure NumPy (avoid per-vertex or per-face Python loops on dense meshes).
   - Never label a hybrid or Python loop as "fully vectorized"; accurately describe C++ `mathutils` fast paths, vectorized NumPy paths, and bounded-memory chunk fallbacks.
@@ -77,11 +77,11 @@ Run commands from the repository root with `PYTHONDONTWRITEBYTECODE=1`.
 python -B scripts/ci_verify.py --core-only --strict-qa
 ```
 This enforces:
-1. Manifest/version sync and absence of legacy `bl_info` in `card2strand/__init__.py`
+1. Manifest/version sync (`blender_manifest.toml` == `pyproject.toml`) and absence of legacy `bl_info` in `card2strand/__init__.py`
 2. Full `py_compile` syntax check
 3. `ruff check card2strand scripts tests` (**0 errors**)
-4. `mypy card2strand/core scripts/build_extension.py scripts/ci_verify.py` (**0 errors**)
-5. All `tests/test_core_*.py` suites under `coverage` (**≥ 85% core branch/statement coverage**)
+4. `mypy card2strand scripts` (**0 errors**, full package + `disallow_untyped_defs` in `card2strand/core/`)
+5. All `tests/test_core_*.py` suites under `coverage` (**≥ 88% total** and **≥ 85% per-module** core branch/statement coverage)
 6. Deterministic `-ext.zip` and `-legacy.zip` build, layout, and `SHA256SUMS.txt` verification
 
 ### Full Blender Integration & Store Validation (Required when touching `blender_ops/`, `operators*`, `properties.py`, `ui.py`, `translations.py`, `blender_manifest.toml`, or core geometry affecting Blender output)

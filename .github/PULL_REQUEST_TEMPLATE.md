@@ -13,7 +13,7 @@
 
 <!-- Record commands, Blender version and results. Explain any skipped or inapplicable checks. -->
 
-- [ ] All 89+ core tests pass, including any new regression tests.
+- [ ] `python -B scripts/ci_verify.py --core-only --strict-qa` passes (`ruff`, full `mypy`, all 116+ core tests, `≥88%` total & `≥85%` per-module core coverage).
 - [ ] All 8 headless Blender suites pass with `--disable-autoexec`.
 - [ ] The extension ZIP passes `extension validate`.
 - [ ] Generated hair plays with the add-on disabled and no runtime Python handlers.

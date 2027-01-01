@@ -49,7 +49,9 @@ historical build, use the corresponding version and keep a copy of the original
 - Measured ~0.34–0.39 s for a synthetic 5,000 × 28 preview and ~7–9 s for
   50,000 × 28 on production rigs. Two separate cold-start cases took **8.840 s**
   and **9.755 s** at 50,000 × 28. Validation spans four pipelines and five real
-  characters, with 89 core tests and eight Blender 5.3.1 suites. Reported root
+  characters, with 116 core tests (including property-based oracles, packaging,
+  i18n, and per-module coverage checks) and eight Blender integration suites
+  verified across Blender 4.2.23 LTS, 4.5.18 LTS, and 5.3.1. Reported root
   error was ≤ 0.0002 mm and sampled animated Alembic point error was 0.0 m.
 - Gather twin ponytails independently and recognize low ties at the nape.
   Short cuts use length thresholds derived from the cards so spikes and rising
