@@ -172,7 +172,9 @@ def _create_braid(
             _write(data, key, zeros)
         axes = attach_surface_follow(obj, source)
         spine = binding["spine_base"][path_id]
-        shift = project_volume((p - spine) @ rotation.T, *axes, maximum=max(0.15, 4.0 * width))
+        shift = project_volume(
+            (p - spine) @ rotation.T, axes[0], axes[1], axes[2], maximum=max(0.15, 4.0 * width)
+        )
         for i, key in enumerate(("lift", "drift", "ext")):
             _write(data, key, shift[..., i])
         data.update_tag()

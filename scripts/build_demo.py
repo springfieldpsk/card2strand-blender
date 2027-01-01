@@ -15,7 +15,9 @@ import card2strand
 
 
 def swatch(scene):
-    vertices, uvs, faces = [], [], []
+    vertices: list[tuple[float, float, float]] = []
+    uvs: list[tuple[float, float]] = []
+    faces: list[tuple[int, int, int, int]] = []
     nx, ny = 7, 34
     for j in range(9):
         start = len(vertices)

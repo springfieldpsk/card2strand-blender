@@ -85,7 +85,7 @@ def extract_hair_mesh_world(
 
         flat_loops = tri_loops.ravel()
         flat_vi = loop_v[flat_loops]
-        keys = flat_vi
+        keys: np.ndarray = flat_vi
         if uv_data is not None:
             loop_uvs = np.empty((len(mesh.loops), 2), np.float32)
             uv_data.foreach_get("uv", loop_uvs.ravel())
@@ -98,11 +98,11 @@ def extract_hair_mesh_world(
                 # Preserve distinct huge UVs without overflowing the integer key.
                 quantized[quantized == 0.] = 0.  # canonicalize signed zero
                 quantized = quantized.view(np.int64)
-            keys = np.empty(len(flat_vi), dtype=[("vi", np.int32), ("u", np.int64), ("v", np.int64)])
-            keys["vi"] = flat_vi
-            keys["u"], keys["v"] = quantized.T
+            uv_keys = np.empty(len(flat_vi), dtype=[("vi", np.int32), ("u", np.int64), ("v", np.int64)])
+            uv_keys["vi"] = flat_vi
+            uv_keys["u"], uv_keys["v"] = quantized.T
             # Packed integer records can be compared as bytes without field dispatch.
-            keys = keys.view(np.void)
+            keys = uv_keys.view(np.void)
 
         # Restore traversal order, including the first UV and polygon at each seam.
         _, first, inverse = np.unique(keys, return_index=True, return_inverse=True)
@@ -156,9 +156,9 @@ def extract_simple_mesh_world(
         if n_v == 0:
             return None
 
-        co = np.empty(n_v * 3, dtype=np.float32)
-        mesh.vertices.foreach_get("co", co)
-        co = co.reshape(n_v, 3).astype(np.float64)
+        co_flat = np.empty(n_v * 3, dtype=np.float32)
+        mesh.vertices.foreach_get("co", co_flat)
+        co = co_flat.reshape(n_v, 3).astype(np.float64)
 
         mat = np.asarray(obj.matrix_world, dtype=np.float64)
         verts_w = (co @ mat[:3, :3].T) + mat[:3, 3]
@@ -167,9 +167,9 @@ def extract_simple_mesh_world(
         n_t = len(mesh.loop_triangles)
         if n_t == 0:
             return None
-        tris = np.empty(n_t * 3, dtype=np.int32)
-        mesh.loop_triangles.foreach_get("vertices", tris)
-        tris = tris.reshape(n_t, 3)
+        tris_flat = np.empty(n_t * 3, dtype=np.int32)
+        mesh.loop_triangles.foreach_get("vertices", tris_flat)
+        tris = tris_flat.reshape(n_t, 3)
         if np.linalg.det(mat[:3, :3]) < 0.0:
             tris[:, [1, 2]] = tris[:, [2, 1]]
         return verts_w.astype(np.float32), tris

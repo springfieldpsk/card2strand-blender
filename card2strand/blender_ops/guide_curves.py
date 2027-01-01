@@ -1,4 +1,8 @@
 """Import and create editable Blender Curve guides in world coordinates."""
+from __future__ import annotations
+
+from typing import Any
+
 import bpy
 from mathutils.geometry import interpolate_bezier
 import numpy as np
@@ -17,7 +21,7 @@ def read_guides(obj, center, rotation):
             raise ValueError("Guides must be open Poly or Bezier splines, drawn root to tip.")
         if spline.type == 'BEZIER':
             knots = spline.bezier_points
-            path = []
+            path: list[Any] = []
             for a, b in zip(knots, list(knots)[1:]):
                 span = interpolate_bezier(a.co, a.handle_right, b.handle_left, b.co, 13)
                 path.extend(span[1:] if path else span)

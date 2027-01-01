@@ -100,7 +100,8 @@ def _groom(obj, points, axes, trace, locks, settings, center, rotation, radius, 
         obj["c2s_tail"] = int(groups.sum())
     clear = avoid(
         guided, trace["strand_radii"][:n], radius, 0.001 * settings.collider_clearance_mm,
-        *obstacles, radius * settings.collision_ceiling, shoulder_drape=settings.shoulder_drape,
+        obstacles[0], obstacles[1], radius * settings.collision_ceiling,
+        shoulder_drape=settings.shoulder_drape,
     )
     solved = limit_bends(base, clear)
     obj["c2s_guided"] = int((np.linalg.norm(guided - base, axis=2).max(1) > 0.00001).sum())
@@ -291,7 +292,9 @@ def _bind(obj, source, trace, locks, layers, fuzz, settings, center, rotation, r
     base = trace["positions"]
     shift = np.zeros_like(base)
     main_shift, main_axes = shift[:n], [ax[:n] for ax in axes]
-    main_shift[:] = project_volume(locks.offset, *main_axes, maximum=settings.max_shift_mm * 0.001)
+    main_shift[:] = project_volume(
+        locks.offset, main_axes[0], main_axes[1], main_axes[2], maximum=settings.max_shift_mm * 0.001
+    )
     if main_shift[:, 0].any():
         raise ValueError("Volume displaced the root anchors.")
     _prescreen_volume(base[:n], main_shift, main_axes)

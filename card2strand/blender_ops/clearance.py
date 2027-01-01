@@ -1,4 +1,8 @@
 """Bind-time head and garment envelopes. No runtime Python."""
+from __future__ import annotations
+
+from typing import Any
+
 from mathutils.bvhtree import BVHTree
 import numpy as np
 
@@ -73,8 +77,10 @@ class Envelope:
             right = np.minimum.accumulate(np.where(mask, j, 2*len(j))[:, ::-1], axis=1)[:, ::-1]
             index = np.where(j-left <= right-j, left, right).clip(0, len(j)-1)
             return result[np.arange(len(points))[:, None], index]
-        if self.face_nrm is None:
-            self.face_nrm, self.vert_nrm = compute_angle_weighted_normals(self.vertices, self.triangles)
+        face_nrm, vert_nrm = self.face_nrm, self.vert_nrm
+        if face_nrm is None or vert_nrm is None:
+            face_nrm, vert_nrm = compute_angle_weighted_normals(self.vertices, self.triangles)
+            self.face_nrm, self.vert_nrm = face_nrm, vert_nrm
         query = points.reshape(-1, 3)
         result = np.zeros(query.shape, np.float32)
         find = self.tree.find_nearest
@@ -90,9 +96,9 @@ class Envelope:
             tri = self.triangles[ids]
             a, b, c = self.vertices[tri].astype(float).transpose(1, 0, 2)
             weights = np.column_stack(_barycentric_weights_batch(closest, a, b, c))
-            normals = self.face_nrm[ids]
+            normals = face_nrm[ids]
             edge = weights.min(1) <= 1.e-4
-            smooth = (weights[edge, :, None]*self.vert_nrm[tri[edge]]).sum(1)
+            smooth = (weights[edge, :, None]*vert_nrm[tri[edge]]).sum(1)
             length = np.linalg.norm(smooth, axis=1, keepdims=True)
             normals[edge] = np.where(length > 1.e-12, smooth/np.maximum(length, 1.e-12), normals[edge])
             result[start+rows] = normals
@@ -312,7 +318,7 @@ def intersection_counts(settings, positions, main, braid=None):
         roots = envelope.crossings(positions[:main, :4], 1.e-7)
         shafts = envelope.crossings(positions[:main, 3:], 1.e-7)
         caps = envelope.crossings(positions[main:], 1.e-7)
-        counts = ((roots | shafts).sum(), shafts.sum(), caps.sum())
+        counts: tuple[Any, ...] = ((roots | shafts).sum(), shafts.sum(), caps.sum())
         if braid is not None:
             counts += (envelope.crossings(braid, 1.e-7).sum(),)
         results[obj.name] = counts

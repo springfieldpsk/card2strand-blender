@@ -153,7 +153,8 @@ def _material(obj: bpy.types.Object, settings: Any) -> bpy.types.Material:
             out.data.foreach_set("color", rgba.ravel())
             obj.data.update_tag()
         elif attribute not in attrs:
-            base, pigment = calibrate(base, *args)
+            base_arr, pigment = calibrate(np.asarray(base, dtype=np.float32), *args)
+            base = (float(base_arr[0]), float(base_arr[1]), float(base_arr[2]))
     window_light_dir = (-0.28, -0.743, 0.603)
     ref = settings.window_light_obj
     if ref is not None:

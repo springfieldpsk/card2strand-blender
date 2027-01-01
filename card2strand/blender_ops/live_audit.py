@@ -15,7 +15,7 @@ from ..core.regions import CROWN
 def _topology(mesh: bpy.types.Mesh) -> str:
     indices = np.empty(len(mesh.loops), np.int32)
     mesh.loops.foreach_get("vertex_index", indices)
-    return f"{len(mesh.vertices)}:{len(mesh.polygons)}:{hashlib.sha256(indices).hexdigest()}"
+    return f"{len(mesh.vertices)}:{len(mesh.polygons)}:{hashlib.sha256(indices.tobytes()).hexdigest()}"
 
 
 def check_source(source: bpy.types.Object | None) -> None:
@@ -148,7 +148,7 @@ def _audit_live(
     if "crown_coord" in data.attributes:
         crown = _read(data, "hair_region") >= CROWN
         anchor = np.flatnonzero(crown)[0]
-        basis = frame([a[anchor], b[anchor], c[anchor]])
+        basis = frame(np.stack((a[anchor], b[anchor], c[anchor])))
         coord = _read(data, "crown_coord", 3)[roots[crown]]
         expected[crown] = a[anchor] + coord @ basis
     if points is None:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from typing import Any
 
 import bpy
 
@@ -83,6 +84,8 @@ class CARD2STRAND_OT_guides(bpy.types.Operator):
         settings = context.scene.card2strand
         obj = _resolve_curves_obj(context, settings)
         try:
+            if obj is None:
+                raise ValueError("Select a Next Gen output first.")
             audit_live(obj)
             n = obj["c2s_main"]
             guides = editable_guides(
@@ -130,7 +133,7 @@ class CARD2STRAND_OT_audit(bpy.types.Operator):
                 settings.last_status = audit_live(obj)
                 braid = braid_of(obj)
                 if braid:
-                    settings.last_status += " | Braid " + audit_live(braid)
+                    settings.last_status += f" | Braid {audit_live(braid)}"
             else:
                 child = braid_of(obj) if obj else None
                 targets = [obj, child] if child else [obj]
@@ -184,7 +187,7 @@ class CARD2STRAND_OT_intersections(bpy.types.Operator):
                 settings.last_status = f"F{context.scene.frame_current} | {legend} | {measure()}"
             else:
                 samples = _sample_range(context.scene, frames, measure)
-                worst = {}
+                worst: dict[str, tuple[int, tuple[Any, ...]]] = {}
                 for f, counts in samples.items():
                     for name, row in counts.items():
                         if name not in worst or _crossing_score(row) > _crossing_score(worst[name][1]):
