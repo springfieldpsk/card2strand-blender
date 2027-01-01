@@ -80,7 +80,12 @@ def _extract_and_classify(context: bpy.types.Context, settings):
     )
 
     if live and settings.head_center_obj is None and settings.smart_filter:
-        estimate = estimate_origin(hair_data["vertices"])
+        face_points = None
+        if settings.collider_mesh is not None:
+            face_data = extract_simple_mesh_world(settings.collider_mesh, use_evaluated=True)
+            if face_data is not None:
+                face_points = face_data[0]
+        estimate = estimate_origin(hair_data["vertices"], face_points=face_points)
         if estimate is not None:
             head_center = estimate
     cards, topo_report = classify_hair_islands(

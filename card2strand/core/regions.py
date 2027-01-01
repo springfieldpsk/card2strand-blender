@@ -1,5 +1,6 @@
 """Geometry-only filtering and sampling budgets, in a Z-up, -Y forward head frame."""
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import dataclass, field
 import numpy as np
 
 from .color_sampling import bilinear_sample_image
@@ -18,10 +19,11 @@ class Layout:
     regions: dict
     excluded: dict
     underlay: set
+    lower_back: set = field(default_factory=set)
 
 
-def estimate_origin(points):
-    """Robust estimate for a full groom. A hanging tail must not set the Y extent."""
+def estimate_origin(points, face_points=None):
+    """Estimate from upper hair, using face bounds only if the depth falls outside."""
     p = np.asarray(points, float)
     lo, hi = np.percentile(p, [1, 99.5], axis=0)
     upper = p[p[:, 2] >= hi[2] - .32 * (hi[2] - lo[2])]
@@ -31,8 +33,77 @@ def estimate_origin(points):
     radius = (right - left) * .55
     if radius < 1e-6 or np.ptp(upper[:, 1]) < radius:
         return None
-    return np.array([.5 * (left + right), np.percentile(upper[:, 1], 3) + .88 * radius,
-                     hi[2] - 1.35 * radius])
+    origin = np.array([.5 * (left + right), np.percentile(upper[:, 1], 3) + .88 * radius,
+                       hi[2] - 1.35 * radius])
+    if face_points is not None and len(face_points) >= 8:
+        face = np.asarray(face_points, float)
+        f_lo, f_hi = face.min(0), face.max(0)
+        if origin[1] > f_hi[1] or origin[1] < f_lo[1]:
+            # Swept-back hair may leave the entire forehead exposed.
+            width, depth, height = f_hi - f_lo
+            half_width = .5 * width
+            origin[1] = np.clip(f_lo[1] + .88 * half_width, f_lo[1] + .25 * depth, f_hi[1])
+            origin[2] = np.clip(origin[2], f_lo[2] + .35 * height, f_hi[2] - .15 * height)
+    return origin
+
+
+def _near_vertices(a, b, distance):
+    """Test exact vertex proximity without a full pairwise array for dense cards."""
+    lo, hi = b.min(0) - distance, b.max(0) + distance
+    a = a[((a > lo) & (a < hi)).all(1)]
+    for i in range(0, len(a), 128):
+        for j in range(0, len(b), 128):
+            delta = a[i:i+128, None] - b[j:j+128]
+            if (np.einsum("ijk,ijk->ij", delta, delta) < distance**2).any():
+                return True
+    return False
+
+
+def _hanging_back_ids(cards, main, regions, excluded, r):
+    """Find low chains attached to rear locks that extend the groom's reach."""
+    main_lo_z = min(float(c.vertices[:, 2].min()) / r for c in main)
+    points, bands, deep = {}, {}, set()
+    for c in cards:
+        key = c.island_id
+        if excluded.get(key) != "low" or len(c.faces) < 8:
+            continue
+        p = c.vertices / r
+        lo, hi = p.min(0), p.max(0)
+        height = hi[2] - lo[2]
+        if (height < .45 and c.length_m < .50*r) or hi[1] <= .35 or lo[2] >= -1.20:
+            continue
+        root = p[p[:, 2] >= hi[2] - .15*height].mean(0)
+        if np.linalg.norm(root[:2]) < .55:
+            continue
+        points[key] = p
+        bands[key] = p[p[:, 2] >= hi[2] - .25*height]
+        if float(c.vertices[:, 2].min()) / r < main_lo_z - .65:
+            deep.add(key)
+    if not deep:
+        return set()
+
+    seeds = {c.island_id: c.vertices / r for c in main if regions[c.island_id] == BACK}
+    points.update(seeds)
+    tops = {key: p[:, 2].max() for key, p in points.items()}
+
+    def flood(starts, candidates, *, downward):
+        queue = deque(starts)
+        remaining = candidates - set(starts)
+        while queue and remaining:
+            active = queue.popleft()
+            for key in remaining.copy():
+                if downward and tops[key] > tops[active] + .15:
+                    continue
+                target = bands[key] if downward else points[key]
+                if _near_vertices(points[active], target, .38):
+                    remaining.remove(key)
+                    queue.append(key)
+        return candidates - remaining
+
+    attached = flood(seeds, set(bands), downward=True)
+    # Flood back from deep tips using only attached cards. Scalp locks must
+    # not bridge otherwise separate components on opposite sides of the neck.
+    return flood(attached & deep, attached, downward=False)
 
 
 def head_layout(cards, *, radius=0., smart=True, clean_shells=True, low_cut=.12,
@@ -56,6 +127,16 @@ def head_layout(cards, *, radius=0., smart=True, clean_shells=True, low_cut=.12,
     occupied = np.unique(np.floor((azimuth + np.pi) * (6 / np.pi)).astype(int) % 12)
     full = bool(roof.sum() >= 3 and len(occupied) >= 8)
     main, cap, regions, excluded, underlay = [], [], {}, {}, set()
+    lower_back = set()
+    min_frag, flat_z, flat_xy = .40, .25, .85
+    if full and smart:
+        # Adapt to short cuts without letting tiny debris set the length scale.
+        lens = [c.length_m / r for c in cards if c.length_m >= .10 * r]
+        med_len = float(np.median(lens)) if lens else 2.0
+        if med_len < 1.15:
+            min_frag = max(.18, min(.40, .35 * med_len))
+            flat_z = max(.12, min(.25, .22 * med_len))
+            flat_xy = max(.45, min(.85, .74 * med_len))
     # Signed radial facing is meaningful for a dome but ambiguous on a falling tail.
     high = [c.out_dot for c in cards if c.vertices[:, 2].max() > .65*r and abs(c.out_dot) > .25]
     sign = -1 if high and np.median(high) < 0 else 1
@@ -79,8 +160,17 @@ def head_layout(cards, *, radius=0., smart=True, clean_shells=True, low_cut=.12,
             if backing:
                 underlay.add(c.island_id)
             elif hi[2] < low_cut:
+                # Long exterior layers share the normal back density budget.
+                exterior_lower = (hi[2] > -1.05 and span[2] > 1.20
+                                  and .70 < np.linalg.norm(root[:2]) < 1.45
+                                  and root[1] > .25 and hi[1] > .65 and face > .25)
+                if exterior_lower:
+                    lower_back.add(c.island_id)
+                    main.append(c)
+                    regions[c.island_id] = BACK
+                    continue
                 reason = "low"
-            elif c.length_m < .40*r or (span[2] < .25 and max(span[:2]) < .85):
+            elif c.length_m < min_frag * r or (span[2] < flat_z and max(span[:2]) < flat_xy):
                 reason = "fragment"
             elif clean_shells and face < -.045:
                 reason = "inward"
@@ -107,12 +197,20 @@ def head_layout(cards, *, radius=0., smart=True, clean_shells=True, low_cut=.12,
             region = BACK
         main.append(c)
         regions[c.island_id] = region
+    if full and smart and main and "low" in excluded.values():
+        hanging = _hanging_back_ids(cards, main, regions, excluded, r)
+        for c in cards:
+            if c.island_id in hanging:
+                del excluded[c.island_id]
+                main.append(c)
+                regions[c.island_id] = BACK
+                lower_back.add(c.island_id)
     if not main:
         # A cap alone or an unrecognised partial input can still be traced normally.
         main = list(cards)
         regions = {c.island_id: BACK for c in main}
         cap, excluded, full = [], {}, False
-    return Layout(float(r), full, main, cap, regions, excluded, underlay)
+    return Layout(float(r), full, main, cap, regions, excluded, underlay, lower_back)
 
 
 def allocate(total, weights, available):
@@ -213,11 +311,16 @@ def trace_regions(layout, texture, *, count, steps, seed, min_length, weights,
                                     [len(c.faces) for c in group])
                     face_weights = face_weights[use]
                     group = upper
+            root_floor = -.65 if i == BACK and layout.underlay else -.05
+            if i == BACK and layout.lower_back:
+                for c in group:
+                    if c.island_id in layout.lower_back:
+                        root_floor = min(root_floor, c.vertices[:, 2].max() / layout.radius - .10)
             try:
                 part = trace_isolines(group, np.zeros(3), count=int(n), seed=seed + 101*i,
                                        face_weights=face_weights,
                                        guard_radius=layout.radius if smart and layout.full_head else 0.,
-                                       root_floor=-.65 if i == BACK and layout.underlay else -.05,
+                                       root_floor=root_floor,
                                        **options)
             except NoOpenPaths:
                 available[i] = False

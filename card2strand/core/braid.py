@@ -1,4 +1,4 @@
-"""Fit a transverse arch from source panels and weave independent plaits."""
+"""Fit a transverse arch or paired side strips and weave independent plaits."""
 import numpy as np
 
 from .crown import fit_dome
@@ -9,6 +9,24 @@ from .silhouette import smooth
 
 def _unit(v):
     return v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1.e-12)
+
+
+def ease_crossovers(points):
+    """Ease only sharp interior bends in an automatic weave, in place."""
+    rows = np.arange(len(points))
+    limit = np.deg2rad(35.9)  # leave room for float32 frame reconstruction
+    for _ in range(6):
+        p = points if len(rows) == len(points) else points[rows]
+        tangent = _unit(np.diff(p, axis=1))
+        cosine = np.einsum("ijk,ijk->ij", tangent[:, :-1], tangent[:, 1:])
+        i, j = np.nonzero(cosine < np.cos(limit))
+        if not len(i):
+            break
+        angle = np.arccos(np.maximum(-1., cosine[i, j]))
+        weight = np.minimum(.25, 1. - limit/angle)
+        mid = .5*(p[i, j] + p[i, j+2])
+        points[rows[i], j+1] += weight[:, None]*(mid-p[i, j+1])
+        rows = np.unique(rows[i])
 
 
 def band_card(layout):
@@ -33,6 +51,84 @@ def band_card(layout):
         if score > best:
             chosen, best = card, score
     return chosen
+
+
+def _strip_profile(p):
+    """Fit local lines along the principal axis, independent of mesh ordering."""
+    center = p.mean(0)
+    delta = p - center
+    axis = np.linalg.eigh(delta.T @ delta)[1][:, -1]
+    u = delta @ axis
+    grid = np.linspace(u.min(), u.max(), 21)
+    # Local linear regression keeps the ends of a sparse strip at full length.
+    # Remove the sweep before measuring width, so a bend isn't counted twice.
+    d = (u[None, :] - grid[:, None]) / max(np.ptp(u), 1.e-9)
+    w = np.exp(-.5*(d/.075)**2)
+    wd = w*d
+    weights = w*(wd*d).sum(1, keepdims=True) - wd*wd.sum(1, keepdims=True)
+    line = center + (weights @ delta) / np.maximum(weights.sum(1, keepdims=True), 1.e-14)
+    # At a slanted end the outermost corner projects past the last row's center.
+    line = np.clip(line, p.min(0), p.max(0))
+    residual = p - np.column_stack([np.interp(u, grid, col) for col in line.T])
+    across = np.linalg.eigh(residual.T @ residual)[1][:, -1]
+    width = np.ptp(residual @ across)
+    length = np.linalg.norm(np.diff(line, axis=0), axis=1).sum()
+    if line[0, 2] < line[-1, 2]:
+        line = line[::-1]
+    return line, length, width
+
+
+def band_cards(layout, *, include_main: bool = False) -> list:
+    """Prefer a spanning arch. Only opt-in callers may pair loose side locks."""
+    arch = band_card(layout)
+    if arch is not None:
+        return [arch]
+
+    left, right = [], []
+    candidates = layout.cap + layout.main if include_main else layout.cap
+    for i, card in enumerate(candidates):
+        p = card.vertices / layout.radius
+        if len(p) < 20:
+            continue
+        center = p.mean(0)
+        if abs(center[0]) < .55 or np.min(np.sign(center[0])*p[:, 0]) <= .20:
+            continue
+        # Temple wraps can be narrow and symmetric without hanging down.
+        span = np.ptp(p, axis=0)
+        if p[:, 2].min() >= -.15 or span[2] < 1.10 * max(span[0], span[1]):
+            continue
+        line, length, width = _strip_profile(p)
+        if (length < 1.15 or width > .22 or length < 5.5*width
+                or abs(line[0, 2] - line[-1, 2]) < .70 * length):
+            continue
+        # Require stronger evidence among the ordinary hanging locks.
+        if i >= len(layout.cap) and (width >= .18 or length < 6.5*width):
+            continue
+        side = left if center[0] < 0 else right
+        side.append((card, center, length, line))
+
+    best, pair = np.inf, []
+    mirror = np.array([-1., 1., 1.])
+    for a, ca, la, pa in left:
+        for b, cb, lb, pb in right:
+            if np.max(np.abs(ca*mirror - cb)) >= .18 or not .82 <= la/lb <= 1.22:
+                continue
+            # A pair of diverging locks can have matching centroids.
+            error = np.sqrt(np.mean(np.sum(((pa-ca)*mirror - (pb-cb))**2, axis=1)))
+            if error < best and error < .18:
+                best, pair = error, [a, b]
+    return pair
+
+
+def strip_path(layout, card, outset):
+    """Return a gently smoothed, top-to-bottom side guide in head-local units."""
+    line, _, _ = _strip_profile(card.vertices / layout.radius)
+    path = resample(line, 61)
+    for _ in range(3):
+        path[1:-1] = .25*(path[:-2] + 2*path[1:-1] + path[2:])
+    radial = path.copy()
+    radial[:, 2] = 0.
+    return path*layout.radius + outset*_unit(radial)
 
 
 def band_panel(layout):
@@ -84,8 +180,10 @@ def braid_paths(layout, mode, guides, width, outset):
         return guides
     if not layout.full_head:
         return []
-    panel = band_panel(layout)
-    return fitted_paths(layout, panel, width, outset) if panel is not None else []
+    cards = band_cards(layout)
+    if len(cards) == 1:
+        return fitted_paths(layout, cards[0].vertices/layout.radius, width, outset)
+    return [strip_path(layout, card, outset) for card in cards]
 
 
 def _transport(path, origin):

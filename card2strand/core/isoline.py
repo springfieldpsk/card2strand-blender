@@ -32,7 +32,17 @@ def _field(card, axis):
     return card.uvs[:, index], "UV"[index]
 
 
-def _trace(face, h, values, across):
+def _manifold_edges(faces, stride):
+    """Map each two-sided edge to its opposite vertices in face order."""
+    adjacent = defaultdict(list)
+    for a, b, c in faces:
+        for i, j, k in ((a, b, c), (b, c, a), (c, a, b)):
+            key = i * stride + j if i < j else j * stride + i
+            adjacent[key].append(k)
+    return {key: (v[0], v[1]) for key, v in adjacent.items() if len(v) == 2}
+
+
+def _trace(face, h, values, across, stride):
     """Cross only manifold edges, ordering each intersection low to high."""
     a, b, c = face
     for _ in range(3):
@@ -44,17 +54,18 @@ def _trace(face, h, values, across):
 
     def walk(i, j, k):
         half = []
+        across_get = across.get
         for _ in range(1024):
             if values[k] < h:
                 previous, i = i, k
             else:
                 previous, j = j, k
-            if (i, j) == (a, b):
+            if i == a and j == b:
                 return None  # closed loop
             half.append((i, j))
-            edge = (i, j) if i < j else (j, i)
-            neighbours = across[edge]
-            if len(neighbours) != 2:
+            key = i * stride + j if i < j else j * stride + i
+            neighbours = across_get(key)
+            if neighbours is None:
                 return half
             k = neighbours[0] if neighbours[1] == previous else neighbours[1]
         return None
@@ -62,8 +73,8 @@ def _trace(face, h, values, across):
     first = walk(a, b, c)
     if first is None:
         return None
-    other = across[(min(a, b), max(a, b))]
-    second = walk(a, b, other[0] if other[1] == c else other[1]) if len(other) == 2 else []
+    other = across.get(a * stride + b if a < b else b * stride + a)
+    second = walk(a, b, other[0] if other[1] == c else other[1]) if other is not None else []
     if second is None:
         return None
     return first[::-1] + [(a, b)] + second
@@ -83,8 +94,22 @@ def _resample(paths, heights, field, vertices, center, steps, min_length, revers
     length = arc[ends] - arc[starts]
     start, end = xyz[starts], xyz[ends]
     drop = start[:, 2] - end[:, 2]
-    flip = np.where(np.abs(drop) > .004, drop < 0,
-                    np.linalg.norm(start - center, axis=1) > np.linalg.norm(end - center, axis=1))
+    lo_pt = np.where(drop[:, None] > 0, end, start)
+    hi_pt = np.where(drop[:, None] > 0, start, end)
+    lo_vec = lo_pt - center
+    lo_r = np.linalg.norm(lo_vec, axis=1)
+    hi_r = np.linalg.norm(hi_pt - center, axis=1)
+    chord_vec = hi_pt - lo_pt
+    chord = np.linalg.norm(chord_vec, axis=1)
+    # Only reverse gravity for an outward spike rooted high on the scalp.
+    cos_out = (chord_vec * lo_vec).sum(1) / np.maximum(chord * lo_r, 1.e-12)
+    upward_spike = ((np.abs(drop) > .004) & (lo_pt[:, 2] > center[2] + .30 * lo_r)
+                    & (hi_r > lo_r + .20 * chord) & (cos_out > .60))
+    # At the back of the head a ponytail tie also points radially outward.
+    # Keep gravity there unless the lower end is above the rear slope.
+    upward_spike &= lo_vec[:, 2] > lo_vec[:, 1]
+    nearer_end = np.where(drop > 0, hi_r > lo_r, lo_r > hi_r)
+    flip = np.where((np.abs(drop) > .004) & ~upward_spike, drop < 0, nearer_end)
     if reverse:
         flip = ~flip
     lin = np.linspace(0., 1., steps)
@@ -96,9 +121,11 @@ def _resample(paths, heights, field, vertices, center, steps, min_length, revers
     segments = np.diff(points, axis=1)
     spacing = np.linalg.norm(segments, axis=2)
     dirs = segments / np.maximum(spacing[..., None], 1e-12)
-    valid = ((length >= min_length) & (np.linalg.norm(start - end, axis=1) > .30 * length)
-             & (spacing.min(1) > .00004)
-             & ((dirs[:, 1:] * dirs[:, :-1]).sum(2).min(1) > .12))
+    min_dot = (dirs[:, 1:] * dirs[:, :-1]).sum(2).min(1)
+    # A ringlet can have a short chord, but must still be smooth and open.
+    open_shape = ((chord > .30 * length)
+                  | ((chord > .14 * length) & (length >= 3. * min_length) & (min_dot > .72)))
+    valid = (length >= min_length) & open_shape & (spacing.min(1) > .00004) & (min_dot > .12)
     i, f = i[valid], f[valid]
     # A is the shared corner. The two Blender Mix nodes evaluate
     # mix(mix(A, B, edge_t), C, face_t), equivalent to barycentric weights.
@@ -164,12 +191,10 @@ def trace_isolines(cards, center, *, count, steps, seed, min_length, axis="AUTO"
     if not np.isfinite(area).all() or area.sum() <= 0.:
         raise NoOpenPaths("No traceable triangles. Check the card geometry and UV map.")
     probability = area / area.sum()
-    across = defaultdict(list)
     faces = triangles.tolist()
     values = field.tolist()
-    for a, b, c in faces:
-        for i, j, k in ((a, b, c), (b, c, a), (c, a, b)):
-            across[(min(i, j), max(i, j))].append(k)
+    stride = len(vertices)
+    across = _manifold_edges(faces, stride)
 
     chunks = defaultdict(list)
     found = attempts = 0
@@ -195,7 +220,7 @@ def trace_isolines(cards, center, *, count, steps, seed, min_length, axis="AUTO"
         h = np.clip(h, lower[chosen] + pad, upper[chosen] - pad)
         paths, heights, origins = [], [], []
         for face_id, level in zip(chosen.tolist(), h.tolist()):
-            path = _trace(faces[face_id], level, values, across)
+            path = _trace(faces[face_id], level, values, across, stride)
             if path:
                 paths.append(path)
                 heights.append(level)

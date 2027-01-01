@@ -8,17 +8,17 @@ def smooth(t):
 
 
 def tail_groups(p):
-    """Find concentrations of long trajectories issuing from a small elevated tie.
+    """Find concentrated locks flaring out from a rear or lateral tie.
 
     Coordinates are head radii. A narrow group must also project beyond the
     skull. This avoids contracting straight hair that shares a top parting.
     """
-    long = (np.linalg.norm(np.diff(p, axis=1), axis=2).sum(1) > 1.85)
+    length = np.linalg.norm(np.diff(p, axis=1), axis=2).sum(1)
     root = p[:, 0]
     out = np.linalg.norm(p[..., :2], axis=2)
-    outer = (out.max(1) > 1.48) & (root[:, 2] > -.30) & long
-    seeds = outer & (out[:, 0] > .78) & (out[:, 0] < 1.7) & (root[:, 1] > -.28)
-    minimum = max(8, int(.12 * len(p)))
+    outer = (out.max(1) > 1.48) & (root[:, 2] > -.72) & (length > 1.50)
+    seeds = outer & (out[:, 0] > .78) & (out[:, 0] < 1.75) & (root[:, 1] > -.45)
+    minimum = max(8, int(.08 * len(p)))
     groups = []
     for _ in range(4):
         if seeds.sum() < minimum:
@@ -28,26 +28,45 @@ def tail_groups(p):
         center = (cells[freq.argmax()] + .5)*.25
         for _ in range(3):
             distance = np.linalg.norm(root-center, axis=1)
-            nearby = seeds & (distance < .37)
+            long = length > (1.50 if abs(center[0]) > .45 else 1.85)
+            nearby = seeds & long & (distance < .37)
             if not nearby.any():
                 break
             center = np.median(root[nearby], axis=0)
+        distance = np.linalg.norm(root-center, axis=1)
+        long = length > (1.50 if abs(center[0]) > .45 else 1.85)
+        nearby = seeds & long & (distance < .37)
         seeds &= distance > .50
         if nearby.sum() < minimum:
             continue
         radial = center[:2] / max(.1, np.linalg.norm(center[:2]))
         depth = p[..., :2] @ radial
-        if np.median(depth[nearby].max(1)) < 1.62:
+        reach = depth[nearby].max(1)
+        projection = np.median(reach - depth[nearby, 0])
+        spread = np.median(distance[nearby])
+        x_root_span = np.ptp(np.percentile(root[nearby, 0], [10, 90]))
+        if center[2] > -.30:
+            if np.median(reach) < 1.62 or projection < .45 or spread >= .28 or x_root_span >= .50:
+                continue
+            eligible = outer & long & (root[:, 2] > -.30)
+        else:
+            # A loose nape curtain can project well beyond the skull. Require
+            # a pinched attachment and a flare below it unless already tiny.
+            if np.median(reach) < 1.65 or projection < .65 or spread >= .18 or x_root_span >= .32:
+                continue
+            x_mid_span = np.ptp(np.percentile(p[nearby, p.shape[1]//2, 0], [10, 90]))
+            if x_root_span >= .20 and x_mid_span <= 1.15 * max(x_root_span, .05):
+                continue
+            eligible = outer & long
+        tied = eligible & (distance < .70) & (depth.max(1) > 1.40)
+        if not tied.any():
             continue
-        tied = outer & (distance < .70) & (depth.max(1) > 1.40)
         # A few supporting panels begin farther along the same path.
-        spine = np.median(p[tied], axis=0) if tied.any() else None
-        if spine is None:
-            continue
+        spine = np.median(p[tied], axis=0)
         near = np.full(len(p), np.inf)
         for knot in spine[:max(2,len(spine)//2)]:
             near = np.minimum(near, np.linalg.norm(root-knot, axis=1))
-        tied |= outer & (near < .52) & (depth[:, 0] > 1.15)
+        tied |= eligible & (near < .52) & (depth[:, 0] > 1.15)
         groups.append(np.flatnonzero(tied))
         outer &= ~tied
         seeds &= ~tied
