@@ -181,6 +181,28 @@ def check_clearance(s):
     print("[OK] Crown and braid clearance, 0 grazing hits")
 
 
+def check_sparse_queries():
+    # With a disjoint pair of triangles, the mesh AABB contains empty space.
+    tri = np.array([[0., 0., 0.], [.1, 0., 0.], [0., .1, 0.]])
+    env = Envelope([(np.vstack((tri, tri+1.)), np.arange(6).reshape(2, 3))])
+    rng = np.random.default_rng(32)
+    paths = rng.uniform(-.01, 1.01, (900, 16, 3))
+    paths[:450] = paths[:450, :1] + .001*rng.normal(size=(450, 16, 3))
+    paths[:20, :2] = [[.025, .025, -.001], [.025, .025, .003]]
+    radii = np.full(paths.shape[:2], .0001)
+    expected = np.concatenate([env.grazing(p, w) for p, w in
+                               zip(np.split(paths, 9), np.split(radii, 9))])
+    np.testing.assert_array_equal(env.grazing(paths, radii), expected)
+    assert env._occupied is not None and expected[:20].all()
+    direction = env.nearest_escape(paths[:1, :2], radii[:1, :2])
+    np.testing.assert_allclose(direction, [[0., 0., 1.]], atol=1.e-5)
+    active = np.zeros((2, 16), bool)
+    active[0, [1, 12]] = True
+    normals = env.surface_normals(paths[:2], mask=active)
+    np.testing.assert_array_equal(normals[active], env.surface_normals(paths[:2][active]))
+    assert not normals[1].any()
+
+
 def check_light(s):
     sun = bpy.data.objects.new("Window", bpy.data.lights.new("Window", "SUN"))
     bpy.context.scene.collection.objects.link(sun)
@@ -229,6 +251,7 @@ if __name__ == "__main__":
     settings, vertex_slots = setup()
     check_slots(settings, vertex_slots)
     check_mirror(settings)
+    check_sparse_queries()
     check_clearance(settings)
     check_light(settings)
     check_reload(settings)

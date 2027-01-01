@@ -10,7 +10,7 @@ import numpy as np
 from ..core.color_sampling import sample_card_textures
 from ..core.fringe_layers import FringeLayers, layer_fringe
 from ..core.crown import comb_dome, frame, sample_crown_color, splice_roots, _supports
-from ..core.braid import band_card, bind_braid_spines, braid_paths, weave
+from ..core.braid import band_card, band_cards, bind_braid_spines, braid_paths, ease_crossovers, weave
 from ..core.silhouette import shape_back, smooth
 from ..core.guides import comb, limit_bends, resample
 from .clearance import avoid, colliders
@@ -63,14 +63,58 @@ def _evaluated(obj):
 
 def _quality(points):
     segments = np.diff(points, axis=1)
-    lengths = np.linalg.norm(segments, axis=2)
-    tangent = segments / np.maximum(lengths[..., None], 1.e-10)
-    cosine = np.sum(tangent[:, 1:] * tangent[:, :-1], axis=2)
+    lengths = np.sqrt(np.einsum("ijk,ijk->ij", segments, segments))
+    segments /= np.maximum(lengths[..., None], 1.e-10)
+    cosine = np.einsum("ijk,ijk->ij", segments[:, 1:], segments[:, :-1])
     return lengths.min(1), cosine.min(1)
+
+
+def _polish_volume(base, offset):
+    """Mirror Surface Follow's open-curve Blur Attribute and endpoint selection."""
+    p = base + offset
+    w = .42
+    for _ in range(2):
+        # Blender weights the point by 1 and each available neighbour by w.
+        q = np.empty_like(p)
+        q[:, 1:-1] = (p[:, 1:-1] + w * (p[:, :-2] + p[:, 2:])) / (1 + 2*w)
+        q[:, 0] = (p[:, 0] + w * p[:, 1]) / (1 + w)
+        q[:, -1] = (p[:, -1] + w * p[:, -2]) / (1 + w)
+        p = q
+    # Set Position excludes roots only after both iterations.
+    p[:, 0] = base[:, 0]
+    return p
+
+
+def _bad_volume(points):
+    shortest, cosine = _quality(points)
+    return (cosine < .35) | (shortest < .00003)
+
+
+def _prescreen_volume(base_main, shift_main, axes_main):
+    """Attenuate in place, revisiting only strands that failed the previous pass."""
+    offset = shift_main[..., :1] * axes_main[0]
+    for i in (1, 2):
+        offset += shift_main[..., i:i+1] * axes_main[i]
+    rows = np.arange(len(base_main))
+    base = base_main
+    for attempt in range(6):
+        bad = _bad_volume(_polish_volume(base, offset))
+        if not bad.any():
+            break
+        rows = rows[bad]
+        factor = .5 if attempt < 4 else 0.
+        shift_main[rows] *= factor
+        base = base_main[rows]
+        offset = offset[bad] * factor
 
 
 def audit_live(obj, *, metrics=False):
     """Recompute root anchors independently on the current evaluated source."""
+    return _audit_live(obj, metrics=metrics)
+
+
+def _audit_live(obj, *, metrics=False, points=None):
+    """Binding can reuse its last Blender read before storing the rest preview."""
     if obj is None or not obj.get("c2s_socket"):
         raise ValueError("Select a Next Gen output first.")
     mod = obj.modifiers.get("Hair • Surface Follow")
@@ -105,7 +149,8 @@ def audit_live(obj, *, metrics=False):
         basis = frame([a[anchor], b[anchor], c[anchor]])
         coord = _read(data, "crown_coord", 3)[roots[crown]]
         expected[crown] = a[anchor] + coord @ basis
-    points = _evaluated(obj)
+    if points is None:
+        points = _evaluated(obj)
     if points.shape[:2] != (len(roots), obj["c2s_steps"]):
         raise ValueError("Evaluated curves no longer match bind topology.")
     delta = points[:, 0] - expected
@@ -199,15 +244,15 @@ def _groom(obj, points, axes, trace, locks, settings, center, rotation, radius, 
     # Avoid partial offsets and kinks on degenerate surface frames.
     reliable = np.minimum(np.linalg.norm(side, axis=2), np.linalg.norm(tangent, axis=2))
     local[np.flatnonzero(reliable.min(1) < .99)] = 0.
+    if not local.any():
+        return False
     obj.data.attributes["groom_delta"].data.foreach_set("vector", local.ravel())
     obj.data.update_tag()
-    return _evaluated(obj)
+    return True
 
 
 def _clear_crown(obj, points, trace, n, center, rotation, radius, obstacles):
-    """Recheck Blender's polished paths. A constant translation commutes
-    with curve blur and is stored once in the three-anchor crown frame.
-    """
+    """Try rigid shifts first, then expand stubborn arches along the skull."""
     p = (points[n:]-center) @ rotation
     radii = trace["strand_radii"][n:]
     margin = .00015
@@ -216,35 +261,115 @@ def _clear_crown(obj, points, trace, n, center, rotation, radius, obstacles):
     def blocked(q, widths):
         hit = np.zeros(len(q), bool)
         for collider in active:
-            hit |= collider.grazing(q, widths, margin=margin)
+            if hit.any():
+                remaining = np.flatnonzero(~hit)
+                if not len(remaining):
+                    break
+                hit[remaining] = collider.grazing(q[remaining], widths[remaining], margin=margin)
+            else:
+                hit = collider.grazing(q, widths, margin=margin)
         return hit
 
-    rows = np.flatnonzero(blocked(p, radii))
+    # grazing prunes whole curve boxes before doing segment or radius tests.
+    # Only query escape normals on the collider each strand actually hit.
+    hits = [c.grazing(p, radii, margin=margin) for c in active]
+    rows = np.flatnonzero(np.logical_or.reduce(hits))
     if not len(rows):
-        return points
+        return False
     # Directions stay fixed because every trial starts at the original path.
-    directions = [c.nearest_escape(p[rows], radii[rows], margin=margin) for c in active]
+    directions = []
+    for collider, hit in zip(active, hits):
+        if hit.any():
+            direction = np.zeros((len(rows), 3))
+            direction[hit[rows]] = collider.nearest_escape(p[hit], radii[hit], margin=margin)
+            directions.append(direction)
     mid = p[rows, p.shape[1]//2] - [0., 0., .30*radius]
     directions.append(mid / np.maximum(np.linalg.norm(mid, axis=1, keepdims=True), 1.e-12))
-    directions.extend(np.broadcast_to(axis, mid.shape) for axis in np.vstack([np.eye(3), -np.eye(3)]))
+    axes = ((0, 0, 1), (0, -1, 0), (0, 1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, -1))
+    directions.extend(np.broadcast_to(axis, mid.shape) for axis in axes)
     shift = np.zeros((len(p), 3))
     pending = np.arange(len(rows))
     for step in (.003, .006, .011, .018, .028, .042):
         for direction in directions:
             if not len(pending):
                 break
-            indices = rows[pending]
-            delta = step * radius * direction[pending]
+            trial = direction[pending]
+            use = trial.any(1)
+            indices = rows[pending[use]]
+            if not len(indices):
+                continue
+            delta = step * radius * trial[use]
             safe = ~blocked(p[indices] + delta[:, None], radii[indices])
             shift[indices[safe]] = delta[safe]
-            pending = pending[~safe]
+            cleared = np.zeros(len(pending), bool)
+            cleared[use] = safe
+            pending = pending[~cleared]
         if not len(pending):
             break
+    if len(pending):
+        # A single translation can clear one temple and bury the other.
+        # Expand from the original polished knots, retaining the first safe shell.
+        indices = rows[pending]
+        radial = p[indices] - [0., 0., .30*radius]
+        radial /= np.maximum(np.linalg.norm(radial, axis=2, keepdims=True), 1.e-12)
+        knot_shift = np.zeros(p.shape)
+        for step in (.006, .012, .020, .032, .048, .070, .100):
+            delta = step * radius * radial
+            safe = ~blocked(p[indices] + delta, radii[indices])
+            knot_shift[indices[safe]] = delta[safe]
+            if safe.all():
+                indices = indices[:0]
+                break
+            indices, radial = indices[~safe], radial[~safe]
+        if len(indices):
+            # Elongated occiputs (e.g. skull-in-Body avatars) can protrude well
+            # past a uniform shell; lift only knots buried inside each collider.
+            q = p[indices]
+            reach = .60 * radius
+            need = np.zeros(q.shape[:2], np.float64)
+            outer = q + reach * radial
+            inward = -radial
+            pad = radii[indices] + margin + .002
+            for collider in active:
+                lo, hi = collider.lo - pad[..., None], collider.hi + pad[..., None]
+                seg_lo = np.minimum(q, outer)
+                seg_hi = np.maximum(q, outer)
+                cand = ((seg_lo <= hi) & (seg_hi >= lo)).all(2)
+                ci, cj = np.nonzero(cand)
+                cast = collider.tree.ray_cast
+                for a, b in zip(ci.tolist(), cj.tolist()):
+                    hit = cast(outer[a, b].tolist(), inward[a, b].tolist(), reach)[3]
+                    if hit is not None:
+                        depth = reach - hit + float(pad[a, b])
+                        if depth > need[a, b]:
+                            need[a, b] = depth
+            if need.any():
+                for _ in range(4):
+                    blurred = need.copy()
+                    blurred[:, 1:-1] = .25 * (need[:, :-2] + 2. * need[:, 1:-1] + need[:, 2:])
+                    blurred[:, 0] = .5 * (need[:, 0] + need[:, 1])
+                    blurred[:, -1] = .5 * (need[:, -2] + need[:, -1])
+                    need = np.maximum(need, blurred)
+                for _ in range(2):
+                    blurred = need.copy()
+                    blurred[:, 1:-1] = .25 * (need[:, :-2] + 2. * need[:, 1:-1] + need[:, 2:])
+                    need = blurred
+                delta = need[..., None] * radial
+                still = blocked(q + delta, radii[indices])
+                if still.any():
+                    bump = (need[still] > 0.).astype(np.float64) * (.015 * radius)
+                    delta[still] += bump[..., None] * radial[still]
+                knot_shift[indices] = delta
+        knot_shift += shift[:, None]
+        shift = knot_shift
+    if not shift.any():
+        return False
     local = trace["crown_coord"]
-    local[n:] += (shift @ frame(trace["crown_support"]).T)[:,None]
+    offset = shift @ frame(trace["crown_support"]).T
+    local[n:] += offset if offset.ndim == 3 else offset[:, None]
     obj.data.attributes["crown_coord"].data.foreach_set("vector",local.ravel())
     obj.data.update_tag()
-    return _evaluated(obj)
+    return True
 
 
 def _bind(obj, source, trace, locks, layers, fuzz, settings, center, rotation, radius, obstacles):
@@ -266,8 +391,6 @@ def _bind(obj, source, trace, locks, layers, fuzz, settings, center, rotation, r
         local.data.foreach_set("vector", trace["crown_coord"].ravel())
     if "strand_colors" not in trace:
         _write(data, "hair_tone", trace["tone"])
-    for name in ("lift", "drift", "ext"):
-        _write(data, name, np.zeros_like(trace["edge_t"]))
     groom = (settings.guide_mode != "OFF" or any(obstacles) or settings.tail_gather or
              settings.rear_fill or settings.tail_fullness or settings.tail_curl)
     if groom:
@@ -278,52 +401,62 @@ def _bind(obj, source, trace, locks, layers, fuzz, settings, center, rotation, r
         head_collider=settings.collider_mesh, clothing_collection=settings.collision_collection,
         head_center_obj=settings.head_center_obj, clearance_m=.001*settings.collider_clearance_mm,
         ceiling_z=radius*settings.collision_ceiling, head_radius=radius)
-    if use_live:
+    # Render-only collision is already bypassed by the viewport switch.
+    toggle_live = use_live and settings.live_collision_viewport
+    if toggle_live:
         set_live_collision_enabled(obj, False)
-    base = _evaluated(obj)
-    if np.max(np.abs(base[:, 0] - trace["positions"][:, 0])) > 5.e-6:
-        raise ValueError("Surface Follow source differs from traced cards. Check modifiers and transforms.")
+    # The traced positions are unpolished. A zero-offset GN read would already
+    # have blurred them, and the temporary axis capture needs no shift fields.
+    base = trace["positions"]
     shift = np.zeros_like(base)
-    shift[:n] = project_volume(locks.offset, *(ax[:n] for ax in axes), maximum=settings.max_shift_mm * .001)
-    # Limit only the offending locks, using the smoothed geometry Blender will render.
-    for attempt in range(6):
+    main_shift = shift[:n]
+    main_axes = [ax[:n] for ax in axes]
+    main_shift[:] = project_volume(locks.offset, *main_axes, maximum=settings.max_shift_mm * .001)
+    if main_shift[:, 0].any():
+        raise ValueError("Volume displaced the root anchors.")
+    _prescreen_volume(base[:n], main_shift, main_axes)
+    # Verify in Blender, with at most two retries for numerical disagreements.
+    for attempt in range(3):
         for i, name in enumerate(("lift", "drift", "ext")):
             _write(data, name, shift[..., i])
         data.update_tag()
         actual = _evaluated(obj)
-        shortest, cosine = _quality(actual)
-        bad = (cosine < .35) | (shortest < .00003)
-        if not bad.any():
+        bad = _bad_volume(actual[:n])
+        if attempt == 2 or not bad.any() or not main_shift[bad].any():
             break
-        shift[bad] *= .5 if attempt < 4 else 0.
-    if groom:
-        actual = _groom(obj, actual, axes, trace, locks, settings, center, rotation, radius, obstacles)
-    if not np.array_equal(actual[:, 0], base[:, 0]):
-        raise ValueError("Volume displaced the root anchors.")
-    if count and any(obstacles):
-        actual = _clear_crown(obj, actual, trace, n, center, rotation, radius, obstacles)
-    if use_live:
-        # Crown clearance may have deliberately translated a rigid crown.
-        rest_roots = actual[:, 0].copy()
+        main_shift[bad] *= .5 if attempt == 0 else 0.
+    if np.max(np.abs(actual[:, 0] - base[:, 0])) > 5.e-6:
+        raise ValueError("Surface Follow source differs from traced cards. Check modifiers and transforms.")
+    # Groom writes only main offsets, and clearance only crown coordinates.
+    # Both can use the same polished read before one final GN evaluation.
+    groomed = groom and _groom(
+        obj, actual, axes, trace, locks, settings, center, rotation, radius, obstacles)
+    moved = count and any(obstacles) and _clear_crown(
+        obj, actual, trace, n, center, rotation, radius, obstacles)
+    if toggle_live:
         set_live_collision_enabled(obj, True)
+    if groomed or moved or toggle_live:
+        # The independent audit below reconstructs translated crown anchors.
+        rest_roots = actual[:n if moved else None, 0].copy()
         actual = _evaluated(obj)
-        if not np.array_equal(actual[:, 0], rest_roots):
-            raise ValueError("Live collision displaced the root anchors.")
-    # A useful rest preview remains even if the modifier is disabled.
-    data.attributes["position"].data.foreach_set("vector", actual.ravel())
-    data.update_tag()
+        if not np.array_equal(actual[:len(rest_roots), 0], rest_roots):
+            raise ValueError("Groom or live collision displaced the root anchors.")
     obj["c2s_steps"] = settings.points_per_strand
     obj["c2s_main"] = n
     obj["c2s_crown"] = count
     obj["c2s_topology"] = _topology(source.evaluated_get(bpy.context.evaluated_depsgraph_get()).data)
-    return audit_live(obj)
+    report = _audit_live(obj, points=actual)
+    # Surface Follow replaces these positions. Keep a preview for disabled modifiers.
+    data.attributes["position"].data.foreach_set("vector", actual.ravel())
+    data.update_tag()
+    return report
 
 
 def _append_crown(trace, layout, settings, obstacles):
     count = max(1, round(settings.n_strands * settings.crown_ratio))
     steps = settings.points_per_strand
     band = None
-    if settings.temple_sweep:
+    if settings.temple_sweep and band_card(layout) is not None:
         paths = braid_paths(layout, "AUTO", None, .20*layout.radius, 0.)
         band = paths[0] if paths else None
     crown = comb_dome(layout, count=count, steps=steps, seed=settings.seed + 17,
@@ -402,6 +535,8 @@ def _create_braid(parent, source, layout, center, rotation, trace, settings, col
                   variation=settings.braid_variation, end_stagger=settings.braid_taper_stagger,
                   return_spines=surface)
     p = woven["positions"]
+    if settings.braid_mode == "AUTO":
+        ease_crossovers(p)
     n, steps = p.shape[:2]
     if guides and settings.braid_taper_stagger:
         # Keep the authored attachment close to its guide while preserving
@@ -424,15 +559,23 @@ def _create_braid(parent, source, layout, center, rotation, trace, settings, col
         braid_base = global_rgb
         match = settings.crown_color_match
         if match > 0.:
-            card = band_card(layout) if settings.braid_mode == "AUTO" else None
-            if card is not None and card.uvs is not None and texture is not None:
+            cards = band_cards(layout) if settings.braid_mode == "AUTO" else []
+
+            def local_color(card, guides):
+                if card is None or card.uvs is None or texture is None:
+                    return _nearby_braid_color(guides, trace["positions"][:settings.n_strands],
+                                               trace["strand_colors"][:settings.n_strands], center, rotation)
                 rgb = sample_card_textures(texture, np.full(len(card.uvs), card.island_id, np.int32),
                                            card_mat_map or {card.island_id: card.material_index}, card.uvs)
                 visible = rgb.max(axis=1) > .01
-                local_rgb = np.median(rgb[visible] if visible.any() else rgb, axis=0)
+                return np.median(rgb[visible] if visible.any() else rgb, axis=0)
+
+            if len(cards) == len(paths) > 1:
+                # weave concatenates equal-sized plaits in guide order for both bindings.
+                colors = [local_color(card, [path]) for card, path in zip(cards, paths)]
+                local_rgb = np.repeat(colors, settings.braid_strands, axis=0)[:, None, :]
             else:
-                local_rgb = _nearby_braid_color(paths, trace["positions"][:settings.n_strands],
-                                                trace["strand_colors"][:settings.n_strands], center, rotation)
+                local_rgb = local_color(cards[0] if len(cards) == 1 else None, paths)
             braid_base = global_rgb * (1. - match) + local_rgb * match
         result["strand_colors"] = braid_base * woven["tone"][..., None]
     obj = create_hair_curves_object(name+" • Braid", result, collection=collection)
@@ -441,6 +584,7 @@ def _create_braid(parent, source, layout, center, rotation, trace, settings, col
     obj["c2s_topology"] = parent["c2s_topology"]
     obj["c2s_steps"] = steps
     data = obj.data
+    actual = None
     zeros = np.zeros((n, steps), np.float32)
     _write(data, "fuzz", zeros)
     _write(data, "hair_region", np.full(n, CROWN+1, np.int32), "CURVE")
@@ -474,11 +618,13 @@ def _create_braid(parent, source, layout, center, rotation, trace, settings, col
         data.attributes.new("crown_coord", "FLOAT_VECTOR", "POINT").data.foreach_set("vector", local.ravel())
         attach_surface_follow(obj, source)
         if any(obstacles):
-            actual = _clear_crown(obj, _evaluated(obj), result, 0, center, rotation, layout.radius, obstacles)
-    if surface or any(obstacles):
+            actual = _evaluated(obj)
+            if _clear_crown(obj, actual, result, 0, center, rotation, layout.radius, obstacles):
+                actual = _evaluated(obj)
+    _audit_live(obj, points=actual)
+    if actual is not None:
         data.attributes["position"].data.foreach_set("vector", actual.ravel())
         data.update_tag()
-    audit_live(obj)
     return n
 
 
