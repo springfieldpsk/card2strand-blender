@@ -1,0 +1,116 @@
+name: CI — Core Tests, Blender Smoke & Cloud Packaging
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      blender_version:
+        description: 'Official Blender version from download.blender.org'
+        type: string
+        default: '5.3.1'
+      run_demo:
+        description: 'Also run headless demo build smoke'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core-and-package-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install core test dependencies
+        run: python -m pip install --upgrade pip numpy
+
+      - name: Verify core and build both packages
+        run: python -B scripts/ci_verify.py --core-only
+
+  blender-smoke-and-package:
+    needs: core-and-package-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      BLENDER_VERSION: ${{ inputs.blender_version || '5.3.1' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install core test dependencies
+        run: python -m pip install --upgrade pip numpy
+
+      - name: Check Blender version and install headless runtime
+        run: |
+          set -euo pipefail
+          if [[ ! "$BLENDER_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Blender version must be X.Y.Z"
+            exit 1
+          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libx11-6 libxi6 libxfixes3 libxrender1 libxkbcommon0 libxxf86vm1 libgl1 libsm6 xz-utils
+
+      - name: Cache extracted Blender
+        id: blender-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/blender/blender-${{ env.BLENDER_VERSION }}-linux-x64
+          key: blender-linux-x64-${{ env.BLENDER_VERSION }}
+
+      - name: Download and verify official Blender archive
+        if: steps.blender-cache.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          MAJOR_MINOR=$(echo "$BLENDER_VERSION" | cut -d. -f1,2)
+          BASE_URL="https://download.blender.org/release/Blender${MAJOR_MINOR}"
+          ARCHIVE="blender-${BLENDER_VERSION}-linux-x64.tar.xz"
+          curl -fsSL --retry 3 --retry-delay 5 "$BASE_URL/$ARCHIVE" -o "$ARCHIVE"
+          curl -fsSL --retry 3 --retry-delay 5 "$BASE_URL/blender-${BLENDER_VERSION}.sha256" -o blender.sha256
+          awk -v file="$ARCHIVE" '$2 == file {print}' blender.sha256 | sha256sum --check --strict -
+          mkdir -p "$HOME/.cache/blender"
+          tar -xJf "$ARCHIVE" -C "$HOME/.cache/blender"
+
+      - name: Verify packages, installed extension and Blender suites
+        env:
+          RUN_DEMO: ${{ inputs.run_demo == true }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "$RUN_DEMO" == "true" ]]; then
+            args+=(--with-demo)
+          fi
+          python3 -B scripts/ci_verify.py \
+            --blender "$HOME/.cache/blender/blender-${BLENDER_VERSION}-linux-x64/blender" "${args[@]}"
+
+      - name: Upload verified packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: card2strand-packages-blender-${{ env.BLENDER_VERSION }}
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            dist/card2strand-*-ext.zip
+            dist/card2strand-*-legacy.zip
+            dist/SHA256SUMS.txt

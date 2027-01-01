@@ -1,0 +1,134 @@
+name: Release — Verify & Publish Extension Packages
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to verify and publish (e.g. v2.7.0)'
+        type: string
+        required: true
+      blender_version:
+        description: 'Official Blender version from download.blender.org'
+        type: string
+        default: '5.3.1'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  verify-and-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      BLENDER_VERSION: ${{ inputs.blender_version || '5.3.1' }}
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+    steps:
+      - name: Resolve release version
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Release tag must be vX.Y.Z"
+            exit 1
+          fi
+          EXPECTED_VERSION="${RELEASE_TAG#v}"
+          echo "EXPECTED_VERSION=$EXPECTED_VERSION" >> "$GITHUB_ENV"
+
+      - name: Check out the release tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install core test dependencies
+        run: python -m pip install --upgrade pip numpy
+
+      - name: Check Blender version and install headless runtime
+        run: |
+          set -euo pipefail
+          if [[ ! "$BLENDER_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Blender version must be X.Y.Z"
+            exit 1
+          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libx11-6 libxi6 libxfixes3 libxrender1 libxkbcommon0 libxxf86vm1 libgl1 libsm6 xz-utils
+
+      - name: Cache extracted Blender
+        id: blender-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/blender/blender-${{ env.BLENDER_VERSION }}-linux-x64
+          key: blender-linux-x64-${{ env.BLENDER_VERSION }}
+
+      - name: Download and verify official Blender archive
+        if: steps.blender-cache.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          MAJOR_MINOR=$(echo "$BLENDER_VERSION" | cut -d. -f1,2)
+          BASE_URL="https://download.blender.org/release/Blender${MAJOR_MINOR}"
+          ARCHIVE="blender-${BLENDER_VERSION}-linux-x64.tar.xz"
+          curl -fsSL --retry 3 --retry-delay 5 "$BASE_URL/$ARCHIVE" -o "$ARCHIVE"
+          curl -fsSL --retry 3 --retry-delay 5 "$BASE_URL/blender-${BLENDER_VERSION}.sha256" -o blender.sha256
+          awk -v file="$ARCHIVE" '$2 == file {print}' blender.sha256 | sha256sum --check --strict -
+          mkdir -p "$HOME/.cache/blender"
+          tar -xJf "$ARCHIVE" -C "$HOME/.cache/blender"
+
+      - name: Verify tagged source and build release packages
+        run: |
+          set -euo pipefail
+          BLENDER_BIN="$HOME/.cache/blender/blender-${BLENDER_VERSION}-linux-x64/blender"
+          python3 -B scripts/ci_verify.py --blender "$BLENDER_BIN" --expected-version "$EXPECTED_VERSION"
+
+      - name: Prepare release notes
+        run: |
+          python3 -B - <<'PY'
+          import os
+          from pathlib import Path
+          import re
+
+          version = os.environ["EXPECTED_VERSION"]
+          changelog = Path("CHANGELOG.md")
+          text = changelog.read_text(encoding="utf-8-sig") if changelog.is_file() else ""
+          heading = re.search(
+              rf"^##[ \t]+\[?v?{re.escape(version)}(?=\]|\s|$).*$", text, re.MULTILINE
+          )
+          notes = ""
+          if heading:
+              notes = re.split(r"^#{1,2}[ \t]+", text[heading.end():], maxsplit=1, flags=re.MULTILINE)[0].strip()
+          if not notes:
+              notes = (
+                  f"Card2Strand {version} includes the Blender extension and legacy add-on packages. "
+                  "Use SHA256SUMS.txt to verify your download."
+              )
+          Path("release_notes.md").write_text(notes + "\n", encoding="utf-8")
+          PY
+
+      - name: Publish verified release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum --check --strict SHA256SUMS.txt)
+          assets=(
+            "dist/card2strand-${EXPECTED_VERSION}-ext.zip"
+            "dist/card2strand-${EXPECTED_VERSION}-legacy.zip"
+            dist/SHA256SUMS.txt
+          )
+          if gh release view "$RELEASE_TAG" >/dev/null; then
+            gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+            gh release edit "$RELEASE_TAG" --notes-file release_notes.md --draft=false
+          else
+            gh release create "$RELEASE_TAG" "${assets[@]}" --verify-tag \
+              --title "Card2Strand $RELEASE_TAG" --notes-file release_notes.md
+          fi

@@ -7,6 +7,8 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import ast
+import hashlib
 from pathlib import Path
 import re
 import zipfile
@@ -15,44 +17,79 @@ ROOT = Path(__file__).resolve().parents[1]
 PKG_DIR = ROOT / "card2strand"
 
 
-def _read_manifest_version(manifest_path: Path) -> str:
+def read_manifest_version() -> str:
+    manifest_path = PKG_DIR / "blender_manifest.toml"
     text = manifest_path.read_text(encoding="utf-8")
-    m = re.search(r'^version\s*=\s*"([^"]+)"', text, flags=re.MULTILINE)
-    if not m:
-        raise ValueError(f"Could not find version in {manifest_path}")
-    return m.group(1)
+    try:
+        import tomllib
+    except ImportError:  # Keep the standalone builder usable before Python 3.11.
+        match = re.search(r'^version\s*=\s*"([^"]+)"', text, flags=re.MULTILINE)
+        version = match.group(1) if match else None
+    else:
+        version = tomllib.loads(text).get("version")
+    if not isinstance(version, str) or not version or "/" in version or "\\" in version:
+        raise ValueError(f"Missing or invalid version in {manifest_path}")
+    return version
+
+
+def read_bl_info_version() -> str:
+    """Read the legacy version without executing the add-on."""
+    path = PKG_DIR / "__init__.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "bl_info" for target in node.targets
+        ):
+            info = ast.literal_eval(node.value)
+            version = info.get("version") if isinstance(info, dict) else None
+            if isinstance(version, tuple) and len(version) == 3 and all(
+                type(part) is int and part >= 0 for part in version
+            ):
+                return ".".join(map(str, version))
+    raise ValueError(f"Expected a three-integer bl_info version tuple in {path}")
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def build_zip(out_path: Path | None = None, *, extension_layout: bool = True) -> Path:
-    manifest = PKG_DIR / "blender_manifest.toml"
-    if not manifest.is_file():
-        raise FileNotFoundError(f"Missing {manifest}")
-    version = _read_manifest_version(manifest)
+    version = read_manifest_version()
 
     if out_path is None:
         suffix = "ext" if extension_layout else "legacy"
         out_path = ROOT / "dist" / f"card2strand-{version}-{suffix}.zip"
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    include_exts = {".py", ".toml"}
-    written = 0
-    with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for file_path in sorted(PKG_DIR.rglob("*")):
-            if not file_path.is_file():
-                continue
-            if "__pycache__" in file_path.parts or file_path.suffix not in include_exts:
-                continue
-            rel = file_path.relative_to(PKG_DIR)
-            if not extension_layout and file_path == manifest:
-                continue
-            arcname = (Path("card2strand") / rel).as_posix() if not extension_layout else rel.as_posix()
-            zf.write(file_path, arcname)
-            written += 1
-        for name in ("LICENSE", "README.md"):
-            zf.write(ROOT / name, name if extension_layout else f"card2strand/{name}")
-            written += 1
+    files = {name: ROOT / name for name in ("LICENSE", "README.md")}
+    if extension_layout:
+        files["blender_manifest.toml"] = PKG_DIR / "blender_manifest.toml"
+    for path in PKG_DIR.rglob("*.py"):
+        rel = path.relative_to(PKG_DIR)
+        if (
+            not path.is_file()
+            or path.is_symlink()
+            or path.name.startswith("test_")
+            or any(p.startswith(".") or p in {"__pycache__", "tests"} for p in rel.parts)
+            or not (path.parent / "__init__.py").is_file()
+        ):
+            continue
+        files[rel.as_posix()] = path
 
-    print(f"Built {out_path} ({written} files, {out_path.stat().st_size:,} bytes)")
+    prefix = "" if extension_layout else "card2strand/"
+    with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for name, path in sorted(files.items()):
+            # Fixed timestamp and Unix permissions keep checkout metadata out of hashes.
+            info = zipfile.ZipInfo(prefix + name)
+            info.create_system = 3
+            info.external_attr = 0o100644 << 16
+            zf.writestr(info, path.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
+
+    print(f"Built {out_path} ({len(files)} files, {out_path.stat().st_size:,} bytes)")
     return out_path
 
 
