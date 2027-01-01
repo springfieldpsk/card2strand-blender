@@ -1,6 +1,7 @@
 """Bind a groom to the evaluated cards once and audit the actual GN result."""
 from __future__ import annotations
 
+from collections.abc import Sequence
 import time
 from typing import Any
 
@@ -9,7 +10,7 @@ import numpy as np
 
 from ..core.braid import band_card, braid_paths
 from ..core.color_sampling import sample_card_textures
-from ..core.crown import comb_dome, frame, sample_crown_color, splice_roots
+from ..core.crown import comb_dome, sample_crown_color, splice_roots
 from ..core.fringe_layers import FringeLayers, layer_fringe
 from ..core.guides import comb, limit_bends
 from ..core.regions import BACK, CROWN, REGIONS, trace_regions
@@ -31,12 +32,13 @@ from .live_audit import (
     check_source,
 )
 from .live_braid import _create_braid, _nearby_braid_color
+from .live_crown import _clear_crown
 from .surface_follow import attach_surface_follow, set_live_collision_enabled
 
 __all__ = [
     "_topology", "check_source", "_read", "_write", "_evaluated", "_quality", "_polish_volume",
     "_bad_volume", "_prescreen_volume", "audit_live", "_audit_live", "_nearby_braid_color",
-    "_create_braid", "generate_live",
+    "_create_braid", "_clear_crown", "generate_live",
 ]
 
 
@@ -45,7 +47,9 @@ def audit_live(obj: bpy.types.Object | None, *, metrics: bool = False) -> str | 
     return _audit_live(obj, metrics=metrics, evaluate_fn=_evaluated)
 
 
-def _style(points: np.ndarray, settings: Any, head_radius: float = 0.105):
+def _style(
+    points: np.ndarray, settings: Any, head_radius: float = 0.105
+) -> tuple[Any, np.ndarray, np.ndarray, np.ndarray]:
     recipe = StrandVolume(
         bundle_size=settings.bundle_size, seed=settings.seed, sweep=settings.sweep,
         spread=settings.spread, clump=settings.volume_clump, stagger=settings.stagger,
@@ -79,7 +83,18 @@ def _style(points: np.ndarray, settings: Any, head_radius: float = 0.105):
     return locks, layers, radii, fuzz
 
 
-def _groom(obj, points, axes, trace, locks, settings, center, rotation, radius, obstacles) -> bool:
+def _groom(
+    obj: bpy.types.Object,
+    points: np.ndarray,
+    axes: Sequence[np.ndarray],
+    trace: dict[str, Any],
+    locks: Any,
+    settings: Any,
+    center: np.ndarray,
+    rotation: np.ndarray,
+    radius: float,
+    obstacles: Sequence[Any],
+) -> bool:
     n = len(locks.bundle_id)
     base = (points[:n] - center) @ rotation
     guides = None
@@ -121,141 +136,19 @@ def _groom(obj, points, axes, trace, locks, settings, center, rotation, radius, 
     return True
 
 
-def _any_blocked(active: list[Any], q: np.ndarray, widths: np.ndarray, margin: float) -> np.ndarray:
-    hit = np.zeros(len(q), bool)
-    for collider in active:
-        if hit.any():
-            remaining = np.flatnonzero(~hit)
-            if not len(remaining):
-                break
-            hit[remaining] = collider.grazing(q[remaining], widths[remaining], margin=margin)
-        else:
-            hit = collider.grazing(q, widths, margin=margin)
-    return hit
-
-
-def _find_rigid_crown_shift(p, radii, rows, hits, active, radius: float, margin: float):
-    # Directions stay fixed because every trial starts at the original path.
-    directions: list[np.ndarray] = []
-    for collider, hit in zip(active, hits):
-        if hit.any():
-            direction = np.zeros((len(rows), 3))
-            direction[hit[rows]] = collider.nearest_escape(p[hit], radii[hit], margin=margin)
-            directions.append(direction)
-    mid = p[rows, p.shape[1] // 2] - [0.0, 0.0, 0.30 * radius]
-    directions.append(mid / np.maximum(np.linalg.norm(mid, axis=1, keepdims=True), 1.0e-12))
-    axes = ((0, 0, 1), (0, -1, 0), (0, 1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, -1))
-    directions.extend(np.broadcast_to(axis, mid.shape) for axis in axes)
-    shift = np.zeros((len(p), 3))
-    pending = np.arange(len(rows))
-    for step in (0.003, 0.006, 0.011, 0.018, 0.028, 0.042):
-        for direction in directions:
-            if not len(pending):
-                break
-            trial = direction[pending]
-            use = trial.any(1)
-            indices = rows[pending[use]]
-            if not len(indices):
-                continue
-            delta = step * radius * trial[use]
-            safe = ~_any_blocked(active, p[indices] + delta[:, None], radii[indices], margin)
-            shift[indices[safe]] = delta[safe]
-            cleared = np.zeros(len(pending), bool)
-            cleared[use] = safe
-            pending = pending[~cleared]
-        if not len(pending):
-            break
-    return shift, pending
-
-
-def _expand_radial_crown_shift(p, radii, indices, active, radius: float, margin: float):
-    # Expand from the original polished knots, retaining the first safe shell.
-    radial = p[indices] - [0.0, 0.0, 0.30 * radius]
-    radial /= np.maximum(np.linalg.norm(radial, axis=2, keepdims=True), 1.0e-12)
-    knot_shift = np.zeros(p.shape)
-    for step in (0.006, 0.012, 0.020, 0.032, 0.048, 0.070, 0.100):
-        delta = step * radius * radial
-        safe = ~_any_blocked(active, p[indices] + delta, radii[indices], margin)
-        knot_shift[indices[safe]] = delta[safe]
-        if safe.all():
-            return knot_shift, indices[:0], radial[:0]
-        indices, radial = indices[~safe], radial[~safe]
-    return knot_shift, indices, radial
-
-
-def _raycast_crown_lift(q, widths, radial, active, radius: float, margin: float) -> np.ndarray:
-    # Elongated occiputs (e.g. skull-in-Body avatars) can protrude well past a
-    # uniform shell; lift only knots buried inside each collider.
-    reach = 0.60 * radius
-    need = np.zeros(q.shape[:2], np.float64)
-    outer = q + reach * radial
-    inward = -radial
-    pad = widths + margin + 0.002
-    for collider in active:
-        lo, hi = collider.lo - pad[..., None], collider.hi + pad[..., None]
-        seg_lo, seg_hi = np.minimum(q, outer), np.maximum(q, outer)
-        ci, cj = np.nonzero(((seg_lo <= hi) & (seg_hi >= lo)).all(2))
-        cast = collider.tree.ray_cast
-        for a, b in zip(ci.tolist(), cj.tolist()):
-            hit = cast(outer[a, b].tolist(), inward[a, b].tolist(), reach)[3]
-            if hit is not None:
-                depth = reach - hit + float(pad[a, b])
-                if depth > need[a, b]:
-                    need[a, b] = depth
-    if not need.any():
-        return np.zeros_like(q)
-    for _ in range(4):
-        blurred = need.copy()
-        blurred[:, 1:-1] = 0.25 * (need[:, :-2] + 2.0 * need[:, 1:-1] + need[:, 2:])
-        blurred[:, 0] = 0.5 * (need[:, 0] + need[:, 1])
-        blurred[:, -1] = 0.5 * (need[:, -2] + need[:, -1])
-        need = np.maximum(need, blurred)
-    for _ in range(2):
-        blurred = need.copy()
-        blurred[:, 1:-1] = 0.25 * (need[:, :-2] + 2.0 * need[:, 1:-1] + need[:, 2:])
-        need = blurred
-    delta = need[..., None] * radial
-    still = _any_blocked(active, q + delta, widths, margin)
-    if still.any():
-        bump = (need[still] > 0.0).astype(np.float64) * (0.015 * radius)
-        delta[still] += bump[..., None] * radial[still]
-    return delta
-
-
-def _clear_crown(obj, points, trace, n: int, center, rotation, radius: float, obstacles) -> bool:
-    """Try rigid shifts first, then expand stubborn arches along the skull."""
-    p = (points[n:] - center) @ rotation
-    radii = trace["strand_radii"][n:]
-    margin = 0.00015
-    active = [collider for collider in obstacles if collider]
-    # grazing prunes whole curve boxes before doing segment or radius tests.
-    hits = [c.grazing(p, radii, margin=margin) for c in active]
-    rows = np.flatnonzero(np.logical_or.reduce(hits))
-    if not len(rows):
-        return False
-    shift, pending = _find_rigid_crown_shift(p, radii, rows, hits, active, radius, margin)
-    if len(pending):
-        # A single translation can clear one temple and bury the other.
-        knot_shift, remaining, radial = _expand_radial_crown_shift(
-            p, radii, rows[pending], active, radius, margin
-        )
-        if len(remaining):
-            knot_shift[remaining] = _raycast_crown_lift(
-                p[remaining], radii[remaining], radial, active, radius, margin
-            )
-        knot_shift += shift[:, None]
-        shift = knot_shift
-    if not shift.any():
-        return False
-    local = trace["crown_coord"]
-    offset = shift @ frame(trace["crown_support"]).T
-    local[n:] += offset if offset.ndim == 3 else offset[:, None]
-    obj.data.attributes["crown_coord"].data.foreach_set("vector", local.ravel())
-    obj.data.update_tag()
-    return True
-
-
-def _bind(obj, source, trace, locks, layers, fuzz, settings, center, rotation, radius, obstacles):
+def _bind(
+    obj: bpy.types.Object,
+    source: bpy.types.Object,
+    trace: dict[str, Any],
+    locks: Any,
+    layers: np.ndarray,
+    fuzz: np.ndarray,
+    settings: Any,
+    center: np.ndarray,
+    rotation: np.ndarray,
+    radius: float,
+    obstacles: Sequence[Any],
+) -> str | tuple[str, float, float]:
     data = obj.data
     for name in ("edge_a", "edge_b", "face_c", "edge_t", "face_t"):
         _write(data, name, trace[name])
@@ -331,7 +224,9 @@ def _bind(obj, source, trace, locks, layers, fuzz, settings, center, rotation, r
     return report
 
 
-def _append_crown(trace, layout, settings, obstacles) -> None:
+def _append_crown(
+    trace: dict[str, Any], layout: Any, settings: Any, obstacles: Sequence[Any]
+) -> None:
     count = max(1, round(settings.n_strands * settings.crown_ratio))
     steps = settings.points_per_strand
     band = None
@@ -345,7 +240,7 @@ def _append_crown(trace, layout, settings, obstacles) -> None:
         part_depth=settings.crown_part_depth,
     )
 
-    def blocked(paths):
+    def blocked(paths: np.ndarray) -> np.ndarray:
         flags = np.zeros(len(paths), bool)
         for collider in obstacles:
             if collider:
@@ -390,12 +285,24 @@ def _append_crown(trace, layout, settings, obstacles) -> None:
     ])
 
 
-def generate_live(source, layout, center, rotation, texture, settings, collection, name):
+def generate_live(
+    source: bpy.types.Object,
+    layout: Any,
+    center: np.ndarray,
+    rotation: np.ndarray,
+    texture: Any,
+    settings: Any,
+    collection: bpy.types.Collection,
+    name: str,
+) -> tuple[bpy.types.Object, str]:
     start = time.perf_counter()
     check_source(source)
     obstacles = colliders(settings, source, center, rotation)
     skull = layout.radius if layout.full_head and settings.smart_filter else 0.0
-    root_filter = (lambda paths: obstacles[0].open_roots(paths, skull)) if obstacles[0] else None
+    head_collider = obstacles[0]
+    root_filter = (
+        (lambda paths: head_collider.open_roots(paths, skull)) if head_collider is not None else None
+    )
     weights = (
         (settings.density_back, settings.density_front, settings.density_side, settings.density_accent)
         if settings.region_density else None

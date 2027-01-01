@@ -2,6 +2,8 @@
 
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P scripts/build_demo.py
 """
+from __future__ import annotations
+
 from pathlib import Path
 import sys
 
@@ -14,7 +16,7 @@ sys.path.insert(0, str(ROOT))
 import card2strand
 
 
-def swatch(scene):
+def swatch(scene: bpy.types.Scene) -> bpy.types.Object:
     vertices: list[tuple[float, float, float]] = []
     uvs: list[tuple[float, float]] = []
     faces: list[tuple[int, int, int, int]] = []
@@ -80,8 +82,8 @@ def swatch(scene):
     return cards
 
 
-def studio(scene):
-    def aim(obj, loc):
+def studio(scene: bpy.types.Scene) -> None:
+    def aim(obj: bpy.types.Object, loc: tuple[float, float, float]) -> None:
         scene.collection.objects.link(obj)
         obj.location = loc
         obj.rotation_euler = (-Vector(loc)).to_track_quat("-Z", "Y").to_euler()
@@ -123,7 +125,7 @@ def studio(scene):
             view.show_region_ui = True
 
 
-def main():
+def main() -> None:
     bpy.ops.wm.read_factory_settings(use_empty=True)
     card2strand.register()
     scene = bpy.context.scene

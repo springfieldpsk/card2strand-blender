@@ -1,6 +1,7 @@
 """Native Surface Follow. Three evaluated corners per point, no handlers."""
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import bpy
@@ -11,7 +12,13 @@ from .surface_collision_gn import _live_collision, _set_input, set_live_collisio
 __all__ = ["attach_surface_follow", "set_live_collision_enabled", "_live_collision", "_set_input"]
 
 
-def _crown_position(node, attr, link, anchors, ordinary) -> bpy.types.NodeSocket:
+def _crown_position(
+    node: Callable[..., bpy.types.Node],
+    attr: Callable[..., bpy.types.NodeSocket],
+    link: Callable[[bpy.types.NodeSocket, bpy.types.NodeSocket], Any],
+    anchors: Sequence[bpy.types.NodeSocket],
+    ordinary: bpy.types.NodeSocket,
+) -> bpy.types.NodeSocket:
     """Mirror core.crown.frame on evaluated source vertices, without handlers."""
 
     def vec(operation: str, a: Any, b: Any, x: float, y: float) -> bpy.types.NodeSocket:
@@ -71,7 +78,13 @@ def _build_surface_interface(
     return cards_sock, collision_inputs
 
 
-def _build_surface_sampler(node, attr, link, gin, curves_obj) -> tuple[bpy.types.Node, bpy.types.Node]:
+def _build_surface_sampler(
+    node: Callable[..., bpy.types.Node],
+    attr: Callable[..., bpy.types.NodeSocket],
+    link: Callable[[bpy.types.NodeSocket, bpy.types.NodeSocket], Any],
+    gin: bpy.types.Node,
+    curves_obj: bpy.types.Object,
+) -> tuple[bpy.types.Node, bpy.types.Node]:
     """Stage 1: Sample Position and Normal on the deformed subdivided card surface."""
     source = node("GeometryNodeObjectInfo", -1140, 530)
     source.transform_space = "RELATIVE"
@@ -121,7 +134,11 @@ def _build_surface_sampler(node, attr, link, gin, curves_obj) -> tuple[bpy.types
 
 
 def _build_frame_offsets(
-    node, attr, link, curves_obj, cap_n
+    node: Callable[..., bpy.types.Node],
+    attr: Callable[..., bpy.types.NodeSocket],
+    link: Callable[[bpy.types.NodeSocket, bpy.types.NodeSocket], Any],
+    curves_obj: bpy.types.Object,
+    cap_n: bpy.types.Node,
 ) -> tuple[bpy.types.Node, bpy.types.Node, bpy.types.Node, bpy.types.Node, bpy.types.Node | None]:
     """Stage 2: Smooth C2 orthonormal frame and pre-blur displacement on the curve."""
     blur_n = node("GeometryNodeBlurAttribute", 240, 40)
@@ -232,7 +249,14 @@ def _build_frame_offsets(
 
 
 def _capture_bind_axes(
-    curves_obj: bpy.types.Object, ng: bpy.types.GeometryNodeTree, node, link, cap_n, axes_nodes, output, final
+    curves_obj: bpy.types.Object,
+    ng: bpy.types.GeometryNodeTree,
+    node: Callable[..., bpy.types.Node],
+    link: Callable[[bpy.types.NodeSocket, bpy.types.NodeSocket], Any],
+    cap_n: bpy.types.Node,
+    axes_nodes: Sequence[bpy.types.Node],
+    output: bpy.types.NodeSocket,
+    final: bpy.types.NodeSocket,
 ) -> list[np.ndarray]:
     """Capture the real axes used by Blender once, before displacement."""
     temporary: list[bpy.types.Node] = []

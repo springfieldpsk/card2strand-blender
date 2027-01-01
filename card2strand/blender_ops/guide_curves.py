@@ -10,7 +10,9 @@ import numpy as np
 from ..core.guides import mean_guides, resample
 
 
-def read_guides(obj, center, rotation):
+def read_guides(
+    obj: bpy.types.Object | None, center: np.ndarray, rotation: np.ndarray
+) -> list[np.ndarray]:
     if obj is None or obj.type != 'CURVE':
         raise ValueError("Choose an open Curve object for guides.")
     obj = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
@@ -35,7 +37,13 @@ def read_guides(obj, center, rotation):
     return paths
 
 
-def editable_guides(obj, positions, bundles, collection, maximum=48):
+def editable_guides(
+    obj: bpy.types.Object,
+    positions: np.ndarray,
+    bundles: np.ndarray,
+    collection: bpy.types.Collection,
+    maximum: int = 48,
+) -> bpy.types.Object:
     paths, _, sizes = mean_guides(positions, bundles)
     # Cover distinct locks first, with distance measured at both ends.
     take = [int(np.argmax(sizes))]

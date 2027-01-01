@@ -1,6 +1,8 @@
 """Blender Scene property definitions for Card2Strand Hair Generator."""
 from __future__ import annotations
 
+from typing import Any
+
 import bpy
 from bpy.props import (
     BoolProperty,
@@ -13,19 +15,19 @@ from bpy.props import (
 )
 
 
-def _poll_mesh(self, obj: bpy.types.Object) -> bool:
+def _poll_mesh(self: Any, obj: bpy.types.Object | None) -> bool:
     return obj is not None and obj.type == "MESH"
 
 
-def _poll_curves(self, obj: bpy.types.Object) -> bool:
+def _poll_curves(self: Any, obj: bpy.types.Object | None) -> bool:
     return obj is not None and obj.type == "CURVES"
 
 
-def _poll_guide(self, obj):
+def _poll_guide(self: Any, obj: bpy.types.Object | None) -> bool:
     return obj is not None and obj.type == "CURVE"
 
 
-def _switch_pipeline(settings, context):
+def _switch_pipeline(settings: Card2StrandSettings, context: bpy.types.Context | None) -> None:
     live = settings.pipeline == "NEXT_GEN"
     settings.n_strands = 5000 if live else 18000
     settings.points_per_strand = 28 if live else 16

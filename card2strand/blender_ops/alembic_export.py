@@ -9,6 +9,7 @@ after export.
 """
 from __future__ import annotations
 
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -20,7 +21,7 @@ from .surface_follow import _set_input
 
 
 @contextmanager
-def _render_collision_preview(obj):
+def _render_collision_preview(obj: bpy.types.Object) -> Iterator[None]:
     """Match the RENDER export when verification reads the viewport depsgraph."""
     mod = obj.modifiers.get("Hair • Surface Follow")
     if not obj.get("c2s_live_col_socket") or not mod or not mod.node_group:

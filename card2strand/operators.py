@@ -41,7 +41,7 @@ class CARD2STRAND_OT_analyze_cards(bpy.types.Operator):
     bl_label = "Analyze Hair Cards"
     bl_options = {"REGISTER"}
 
-    def execute(self, context: bpy.types.Context):
+    def execute(self, context: bpy.types.Context) -> set[str]:
         settings = context.scene.card2strand
         try:
             source_obj, _, topo, _, _, _, layout, _ = _extract_and_classify(context, settings)
@@ -80,7 +80,7 @@ class CARD2STRAND_OT_guides(bpy.types.Operator):
     bl_label = "Create Editable Guides"
     bl_options = {"UNDO"}
 
-    def execute(self, context: bpy.types.Context):
+    def execute(self, context: bpy.types.Context) -> set[str]:
         settings = context.scene.card2strand
         obj = _resolve_curves_obj(context, settings)
         try:
@@ -111,7 +111,7 @@ class CARD2STRAND_OT_density(bpy.types.Operator):
     bl_options = {"UNDO"}
     final: bpy.props.BoolProperty(default=False)
 
-    def execute(self, context: bpy.types.Context):
+    def execute(self, context: bpy.types.Context) -> set[str]:
         settings = context.scene.card2strand
         settings.n_strands = 50000 if self.final else 5000
         settings.points_per_strand = 28
@@ -124,7 +124,7 @@ class CARD2STRAND_OT_audit(bpy.types.Operator):
     bl_idname = "card2strand.audit"
     bl_label = "Check Live Binding"
 
-    def execute(self, context: bpy.types.Context):
+    def execute(self, context: bpy.types.Context) -> set[str]:
         settings = context.scene.card2strand
         try:
             obj = _resolve_curves_obj(context, settings)
@@ -165,7 +165,7 @@ class CARD2STRAND_OT_intersections(bpy.types.Operator):
     bl_idname = "card2strand.intersections"
     bl_label = "Check Intersections"
 
-    def execute(self, context: bpy.types.Context):
+    def execute(self, context: bpy.types.Context) -> set[str]:
         settings = context.scene.card2strand
         obj = _resolve_curves_obj(context, settings)
         try:
@@ -174,7 +174,7 @@ class CARD2STRAND_OT_intersections(bpy.types.Operator):
             child = braid_of(obj)
             frames = _audit_frames(context.scene, settings)
 
-            def measure():
+            def measure() -> Any:
                 positions = _world_points(context, obj)
                 braid = _world_points(context, child) if child else None
                 report = intersection_report if len(frames) == 1 else intersection_counts
@@ -211,7 +211,7 @@ class CARD2STRAND_OT_generate(bpy.types.Operator):
     bl_label = "Generate Volumetric Strands"
     bl_options = {"REGISTER", "UNDO"}
 
-    def execute(self, context: bpy.types.Context):
+    def execute(self, context: bpy.types.Context) -> set[str]:
         settings = context.scene.card2strand
         curves_obj = None
         try:
@@ -254,7 +254,9 @@ class CARD2STRAND_OT_generate(bpy.types.Operator):
                 )
                 res = generate_strands_from_card_meshes(
                     cards, head_center=head_center, config=cfg, scalp_mesh=scalp_data,
-                    collider_mesh=collider_data, texture_linear_rgb=tex_rgb, texture_origin_bottom_left=True,
+                    collider_mesh=collider_data,
+                    texture_linear_rgb=None if isinstance(tex_rgb, dict) else tex_rgb,
+                    texture_origin_bottom_left=True,
                 )
                 curves_obj = create_hair_curves_object(
                     name=name, result=res, collection=target_col,
@@ -311,7 +313,7 @@ class CARD2STRAND_OT_build_material(bpy.types.Operator):
     bl_label = "Build / Update Hair Material"
     bl_options = {"REGISTER", "UNDO"}
 
-    def execute(self, context: bpy.types.Context):
+    def execute(self, context: bpy.types.Context) -> set[str]:
         settings = context.scene.card2strand
         curves_obj = _resolve_curves_obj(context, settings)
         if curves_obj is None:
@@ -348,7 +350,7 @@ class CARD2STRAND_OT_export_alembic(bpy.types.Operator):
     bl_label = "Export Curves to Alembic (.abc)"
     bl_options = {"REGISTER"}
 
-    def execute(self, context: bpy.types.Context):
+    def execute(self, context: bpy.types.Context) -> set[str]:
         settings = context.scene.card2strand
         curves_obj = _resolve_curves_obj(context, settings)
         if curves_obj is None:

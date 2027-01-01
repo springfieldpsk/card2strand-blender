@@ -43,7 +43,18 @@ def _resolve_curves_obj(context: bpy.types.Context, settings: Any) -> bpy.types.
     return None
 
 
-def _extract_and_classify(context: bpy.types.Context, settings: Any):
+def _extract_and_classify(
+    context: bpy.types.Context, settings: Any
+) -> tuple[
+    bpy.types.Object,
+    list[Any],
+    dict[str, Any],
+    tuple[np.ndarray, np.ndarray] | None,
+    tuple[np.ndarray, np.ndarray] | None,
+    np.ndarray,
+    Any,
+    np.ndarray,
+]:
     source_obj = _resolve_source_mesh(context, settings)
     if source_obj is None:
         raise ValueError("Select a MESH object or assign 'Hair Cards Mesh' first.")
@@ -119,7 +130,9 @@ def _extract_and_classify(context: bpy.types.Context, settings: Any):
     return source_obj, cards, topo_report, scalp_data, collider_data, head_center, layout, rotation
 
 
-def _load_card_textures(source_obj: bpy.types.Object, settings: Any, live: bool):
+def _load_card_textures(
+    source_obj: bpy.types.Object, settings: Any, live: bool
+) -> np.ndarray | dict[int, np.ndarray] | None:
     if not settings.sample_uv_colors:
         return None
     if settings.texture_override is not None:

@@ -7,20 +7,20 @@ import bpy
 import numpy as np
 
 
-def previous_output(name, replace_existing):
+def previous_output(name: str, replace_existing: bool) -> bpy.types.Object | None:
     obj = bpy.data.objects.get(name) if replace_existing else None
     if obj and (obj.type != "CURVES" or not obj.get("c2s_generated") or obj.library or obj.override_library):
         raise ValueError(f"'{name}' is not a local Card2Strand output. Choose a new Output Name.")
     return obj
 
 
-def braid_of(obj):
+def braid_of(obj: bpy.types.Object) -> bpy.types.Object | None:
     return next((child for child in obj.children if child.get("c2s_plait") and
                  child.get("c2s_generated") and child.type == 'CURVES' and
                  not child.library and not child.override_library), None)
 
 
-def remove_output(obj):
+def remove_output(obj: bpy.types.Object) -> None:
     """Only dispose of generated, unshared data owned by this output."""
     braid = braid_of(obj)
     if braid is not None:
