@@ -50,16 +50,16 @@ class GenerationConfig:
 
 
 def _halton_1d(n: int, base: int, offset: int = 1) -> np.ndarray:
-    out = np.empty(n, dtype=np.float64)
-    for idx in range(n):
-        i = idx + offset
-        f = 1.0
-        r = 0.0
-        while i > 0:
-            f /= base
-            r += f * (i % base)
-            i //= base
-        out[idx] = r
+    """Compute vectorized 1D Halton radical-inverse sequence values in ``[0, 1)``."""
+    if n <= 0:
+        return np.empty(0, dtype=np.float64)
+    indices = np.arange(offset, offset + n, dtype=np.int64)
+    out = np.zeros(n, dtype=np.float64)
+    inv_base = 1.0
+    while indices.any():
+        inv_base /= base
+        indices, rem = np.divmod(indices, base)
+        out += inv_base * rem
     return out
 
 
@@ -202,9 +202,7 @@ def extract_card_guide(
             if max(d_lo, d_hi) < 0.028:
                 if z_lo < z_hi:
                     s_v = 1.0 - s_v
-            elif d_lo > d_hi + 0.003:
-                s_v = 1.0 - s_v
-            elif abs(d_lo - d_hi) <= 0.003 and z_lo < z_hi:
+            elif d_lo > d_hi + 0.003 or abs(d_lo - d_hi) <= 0.003 and z_lo < z_hi:
                 s_v = 1.0 - s_v
         else:
             if z_lo < z_hi:
@@ -453,11 +451,11 @@ def generate_strands_from_card_meshes(
         )
 
         # Sample exact UVs on source card BEFORE curl noise so texture streaks stay locked
-        if do_uv_sample and card.uvs is not None:
+        if do_uv_sample and card.uvs is not None and strand_uvs is not None:
             card_query = TriangleMeshQuery(card.vertices, card.faces)
             uv_pts = card_query.sample_barycentric_uvs(pts.reshape(-1, 3), card.uvs).reshape(nc, m_points, 2)
             strand_uvs[cursor : cursor + nc] = uv_pts
-            if do_tex_sample and texture_linear_rgb is not None:
+            if do_tex_sample and texture_linear_rgb is not None and strand_colors is not None:
                 strand_colors[cursor : cursor + nc] = bilinear_sample_image(
                     texture_linear_rgb,
                     uv_pts,
@@ -528,7 +526,12 @@ def generate_strands_from_card_meshes(
     # Initial Head-Collider Clearance Guard
     n_pushed = 0
     margin_m = float(cfg.collider_clearance_mm) * 1e-3
-    if collider_mesh is not None and len(collider_mesh[0]) > 0 and len(collider_mesh[1]) > 0 and margin_m > 0.0:
+    if (
+        collider_mesh is not None
+        and len(collider_mesh[0]) > 0
+        and len(collider_mesh[1]) > 0
+        and margin_m > 0.0
+    ):
         head_query = TriangleMeshQuery(collider_mesh[0], collider_mesh[1])
         flat_pts = positions[:, 1:, :].reshape(-1, 3).astype(np.float64)
         bb_min = head_query.bounds_min - (margin_m + 0.01)
