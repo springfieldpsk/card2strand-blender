@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import ast
+from collections.abc import Iterator
 from contextlib import contextmanager
 import importlib.util
 import json
@@ -28,12 +30,12 @@ from build_extension import (
 
 
 class Report:
-    def __init__(self):
-        self.started = perf_counter()
-        self.rows = []
+    def __init__(self) -> None:
+        self.started: float = perf_counter()
+        self.rows: list[tuple[str, str, float]] = []
 
     @contextmanager
-    def step(self, name):
+    def step(self, name: str) -> Iterator[None]:
         print(f"\n>>> {name}", flush=True)
         start = perf_counter()
         status = "FAIL"
@@ -45,7 +47,7 @@ class Report:
             self.rows.append((name, status, elapsed))
             print(f"{status} {name} ({elapsed:.3f}s)", flush=True)
 
-    def summary(self, success):
+    def summary(self, success: bool) -> None:
         elapsed = perf_counter() - self.started
         status = "PASS" if success else "FAIL"
         rows = [*self.rows, ("Total", status, elapsed)]
@@ -85,7 +87,7 @@ def check_versions(expected: str | None) -> str:
     return manifest
 
 
-def check_syntax():
+def check_syntax() -> None:
     count = 0
     with tempfile.TemporaryDirectory() as tmp:
         for folder in ("card2strand", "scripts", "tests"):
@@ -95,7 +97,7 @@ def check_syntax():
     print(f"Compiled {count} Python files")
 
 
-def verify_zip(path: Path, extension: bool, expected_version: str | None = None):
+def verify_zip(path: Path, extension: bool, expected_version: str | None = None) -> None:
     prefix = "" if extension else "card2strand/"
     required = {prefix + name for name in ("__init__.py", "LICENSE", "README.md")}
     if extension:
@@ -372,7 +374,146 @@ def blender_env(root: Path) -> dict[str, str]:
     return env
 
 
-def blender_checks(args, archive: Path, version: str, report: Report, work: Path):
+BLENDER_TRACE_RUNNER = r"""
+import json
+import os
+import runpy
+import sys
+
+argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else sys.argv[1:]
+target_abs = os.path.abspath(argv[0])
+target_norm = os.path.normcase(target_abs)
+target_prefix = target_norm if target_norm.endswith(os.sep) else target_norm + os.sep
+out_json, suite_script = argv[1], os.path.abspath(argv[2])
+suite_dir = os.path.dirname(suite_script)
+if suite_dir not in sys.path:
+    sys.path.insert(0, suite_dir)
+
+_MISSING = object()
+file_cache = {}
+hits = {}
+
+def trace_call(frame, event, arg):
+    if event != "call":
+        return None
+    filename = frame.f_code.co_filename
+    rel = file_cache.get(filename, _MISSING)
+    if rel is _MISSING:
+        if filename.startswith("<"):
+            rel = None
+        else:
+            abs_path = os.path.abspath(filename)
+            norm = os.path.normcase(abs_path)
+            if norm.startswith(target_prefix):
+                rel = os.path.relpath(abs_path, target_abs).replace(os.sep, "/")
+                hits.setdefault(rel, set())
+            else:
+                rel = None
+        file_cache[filename] = rel
+    if rel is None:
+        return None
+    bucket = hits[rel]
+    def trace_line(f, ev, _arg):
+        if ev == "line":
+            bucket.add(f.f_lineno)
+        return trace_line
+    return trace_line
+
+sys.settrace(trace_call)
+try:
+    runpy.run_path(suite_script, run_name="__main__")
+finally:
+    sys.settrace(None)
+    payload = {rel: sorted(lines) for rel, lines in sorted(hits.items())}
+    with open(out_json, "w", encoding="utf-8", newline="\n") as fh:
+        json.dump(payload, fh)
+"""
+
+
+def _is_type_checking(test: ast.expr) -> bool:
+    return (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") or (
+        isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
+    )
+
+
+def _executable_lines(path: Path) -> set[int]:
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    lines: set[int] = set()
+
+    def walk(stmts: list[ast.stmt], *, doc_ok: bool) -> None:
+        for idx, node in enumerate(stmts):
+            if (
+                doc_ok
+                and idx == 0
+                and isinstance(node, ast.Expr)
+                and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, str)
+            ):
+                continue
+            if isinstance(node, ast.If) and _is_type_checking(node.test):
+                walk(node.orelse, doc_ok=False)
+                continue
+            lines.add(node.lineno)
+            inner_doc = isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            body = getattr(node, "body", None)
+            if isinstance(body, list):
+                walk(body, doc_ok=inner_doc)
+            for attr in ("orelse", "finalbody"):
+                branch = getattr(node, attr, None)
+                if isinstance(branch, list):
+                    walk(branch, doc_ok=False)
+            for handler in getattr(node, "handlers", ()):
+                walk(handler.body, doc_ok=False)
+            for case in getattr(node, "cases", ()):
+                walk(case.body, doc_ok=False)
+
+    walk(tree.body, doc_ok=True)
+    return lines
+
+
+def _report_blender_coverage(pkg_root: Path, cov_files: list[Path]) -> None:
+    merged: dict[str, set[int]] = {}
+    for cov_file in cov_files:
+        if not cov_file.is_file():
+            continue
+        data: dict[str, list[int]] = json.loads(cov_file.read_text(encoding="utf-8"))
+        for rel, line_nums in data.items():
+            merged.setdefault(rel, set()).update(line_nums)
+
+    rows: list[tuple[str, int, int, float]] = []
+    total_stmts = total_hit = 0
+    for path in sorted(pkg_root.rglob("*.py")):
+        rel = path.relative_to(pkg_root).as_posix()
+        if rel.startswith("core/") or "/__pycache__/" in f"/{rel}":
+            continue
+        stmts = _executable_lines(path)
+        hit = len(stmts & merged.get(rel, set()))
+        n_stmts = len(stmts)
+        pct = (100.0 * hit / n_stmts) if n_stmts else 100.0
+        rows.append((f"card2strand/{rel}", n_stmts, hit, pct))
+        total_stmts += n_stmts
+        total_hit += hit
+
+    total_pct = (100.0 * total_hit / total_stmts) if total_stmts else 100.0
+    width = max([len("File"), *(len(r[0]) for r in rows)])
+    print(f"\n{'File':<{width}}  Stmts   Hit   Cover")
+    print(f"{'-' * width}  -----  ----  ------")
+    for rel, n_stmts, hit, pct in rows:
+        print(f"{rel:<{width}}  {n_stmts:5d}  {hit:4d}  {pct:5.1f}%")
+    print(f"{'-' * width}  -----  ----  ------")
+    print(f"{'TOTAL':<{width}}  {total_stmts:5d}  {total_hit:4d}  {total_pct:5.1f}%", flush=True)
+    if summary_path := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(summary_path, "a", encoding="utf-8", newline="\n") as summary:
+            print("\n#### Blender integration coverage\n\n| File | Stmts | Hit | Cover |", file=summary)
+            print("|---|---:|---:|---:|", file=summary)
+            for rel, n_stmts, hit, pct in rows:
+                print(f"| `{rel}` | {n_stmts} | {hit} | {pct:.1f}% |", file=summary)
+            print(f"| **TOTAL** | **{total_stmts}** | **{total_hit}** | **{total_pct:.1f}%** |", file=summary)
+
+
+def blender_checks(
+    args: argparse.Namespace, archive: Path, version: str, report: Report, work: Path
+) -> None:
     with report.step("Extension validate"):
         binary = args.blender or shutil.which("blender")
         if not binary:
@@ -383,7 +524,7 @@ def blender_checks(args, archive: Path, version: str, report: Report, work: Path
         extensions.mkdir()
         installed["BLENDER_USER_EXTENSIONS"] = str(extensions)
 
-        def run(env, *command):
+        def run(env: dict[str, str], *command: str | Path) -> None:
             subprocess.run([*base, *command], cwd=work, env=env, check=True)
 
         run(installed, "--command", "extension", "validate", archive)
@@ -418,9 +559,31 @@ def blender_checks(args, archive: Path, version: str, report: Report, work: Path
         ignore = shutil.ignore_patterns("__pycache__", "*.pyc")
         for folder in ("card2strand", "tests"):
             shutil.copytree(ROOT / folder, work / folder, ignore=ignore)
+    cov_files: list[Path] = []
+    tracer_script: Path | None = None
+    if args.blender_coverage:
+        tracer_script = work / "_run_with_trace.py"
+        tracer_script.write_text(BLENDER_TRACE_RUNNER, encoding="utf-8", newline="\n")
     for suite in suites:
         with report.step(suite.name):
-            run(env, *python_flags, "-P", work / "tests" / suite.name)
+            if tracer_script is not None:
+                cov_out = work / f".cov-{suite.stem}.json"
+                cov_files.append(cov_out)
+                run(
+                    env,
+                    *python_flags,
+                    "-P",
+                    tracer_script,
+                    "--",
+                    work / "card2strand",
+                    cov_out,
+                    work / "tests" / suite.name,
+                )
+            else:
+                run(env, *python_flags, "-P", work / "tests" / suite.name)
+    if args.blender_coverage:
+        with report.step("Blender integration coverage"):
+            _report_blender_coverage(work / "card2strand", cov_files)
 
     if args.with_demo:
         with report.step("Headless demo"):
@@ -443,6 +606,11 @@ def main() -> int:
     parser.add_argument("--skip-install-smoke", action="store_true", help="Skip install and native reload")
     parser.add_argument(
         "--with-demo", action="store_true", help="Also build and render the demo in isolation"
+    )
+    parser.add_argument(
+        "--blender-coverage",
+        action="store_true",
+        help="Collect executed-line coverage for card2strand Blender modules across test_blender_*.py suites",
     )
     parser.add_argument(
         "--strict-qa",
